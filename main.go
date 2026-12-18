@@ -36,7 +36,21 @@ func (Greeter) Info() SystemInfo {
 var Tick = mygo.NewEvent[time.Time]("tick")
 
 func main() {
+	if !mygo.App.RequestSingleInstanceLock() {
+		return // another instance is already running
+	}
+
 	mygo.Bind(Greeter{})
+
+	var mainWin *mygo.Window
+
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		if mainWin != nil && !mainWin.IsDestroyed() {
+			mainWin.Show()
+			mainWin.Restore()
+			mainWin.Focus()
+		}
+	})
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -51,6 +65,12 @@ func main() {
 			// The frontend: devUrl during `mygo dev`, frontendDist
 			// embedded by `mygo build` otherwise (see mygo.json).
 			URL: "/",
+		})
+		mainWin = win
+		win.OnClosed(func() {
+			if mainWin == win {
+				mainWin = nil
+			}
 		})
 		go func() {
 			for t := range time.Tick(time.Second) {
