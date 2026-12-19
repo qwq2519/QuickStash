@@ -11,7 +11,7 @@ summary: QuickStash 便携目录结构、SQLite 运行配置、按业务拆分�
 ## 1. 总体存储策略与便携目录结构
 
 采用 **“便携主库（托管小文件） + 外部大媒体目录引用”** 的混合存储策略：
-- 网站/网页、纯文件附件（PDF、截图等）、数据库索引全部收敛在独立的 `QuickStashData/` 便携目录中，内部统一记录**相对路径**，整个目录拷贝到新电脑或 U 盘即可使用。
+- 网站/网页、纯文件附件（PDF、截图等）、数据库索引全部收敛在独立的 `QuickStashData/` 便携目录中（默认位于可执行文件同级目录，可通过环境变量 `QUICKSTASH_DATA_DIR` 指定），内部统一记录**相对路径**，整个目录拷贝到新电脑或 U 盘即可使用。
 - 外部体积较大的本地视频库、图库采用**引用模式（Linked）**：只记录相对库根目录的路径与元数据，**绝不复制原文件**，也不在原媒体目录写入隐藏数据库或修改原图 EXIF。
 
 ```text
@@ -75,8 +75,7 @@ CREATE TABLE sites (
 CREATE TABLE pages (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     site_id        INTEGER NOT NULL,
-    url            TEXT NOT NULL,
-    normalized_url TEXT NOT NULL DEFAULT '', -- 开发阶段细化归一化规则，用于去重与索引
+    url            TEXT NOT NULL,          -- 入库前做安全无损规范化，不拆两列
     title          TEXT NOT NULL DEFAULT '',
     description    TEXT NOT NULL DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'active'
@@ -86,7 +85,7 @@ CREATE TABLE pages (
 ) STRICT;
 
 CREATE INDEX idx_pages_site_status ON pages(site_id, status);
-CREATE INDEX idx_pages_normalized_url ON pages(normalized_url) WHERE normalized_url <> '';
+CREATE INDEX idx_pages_url ON pages(url);
 
 -- 3. 纯文件附件（仅挂载在网站或网页下，不带独立标签；删除宿主时可选连带删除，支持全局孤儿扫描）
 CREATE TABLE attachments (
@@ -170,7 +169,6 @@ CREATE INDEX idx_media_files_quick_hash ON media_files(file_size, quick_hash);
 CREATE TABLE tags (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    color      TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 ) STRICT;
 
@@ -212,7 +210,7 @@ CREATE VIRTUAL TABLE sites_fts USING fts5(
 );
 
 CREATE VIRTUAL TABLE pages_fts USING fts5(
-    title, description, normalized_url,
+    title, description, url,
     content='pages', content_rowid='id', tokenize='trigram'
 );
 
@@ -222,7 +220,7 @@ CREATE VIRTUAL TABLE media_files_fts USING fts5(
 );
 ```
 
-> 说明：三张 FTS5 虚表与对应业务表在同一事务内同步更新（仓储层或 Trigger），保持 `1:1` 外部内容映射零冲突；孤儿附件全局扫描通过比对 `attachments` 有效宿主与 `QuickStashData/files/` 磁盘文件差集完成清理。
+> 说明：FTS5 虚表通过 SQLite Trigger 与对应业务表在同一事务内自动同步维护，保持 `1:1` 外部内容映射零冲突，并保留 `rebuild` 作为兜底修复手段；孤儿附件全局扫描通过比对 `attachments` 有效宿主与 `QuickStashData/files/` 磁盘文件差集完成清理。
 
 ## 4. 查询、检索与 Go 内存标签运算策略
 

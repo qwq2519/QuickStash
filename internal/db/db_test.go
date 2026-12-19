@@ -1,0 +1,218 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "QuickStashData", "quickstash.db")
+
+	d, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open returned error: %v", err)
+	}
+
+	var journalMode string
+	if err := d.SQL().QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&journalMode); err != nil {
+		t.Fatalf("query journal_mode: %v", err)
+	}
+	if strings.ToLower(journalMode) != "wal" {
+		t.Fatalf("journal_mode = %q, want %q", journalMode, "wal")
+	}
+
+	var fk int
+	if err := d.SQL().QueryRowContext(ctx, "PRAGMA foreign_keys;").Scan(&fk); err != nil {
+		t.Fatalf("query foreign_keys: %v", err)
+	}
+	if fk != 0 {
+		t.Fatalf("foreign_keys = %d, want 0", fk)
+	}
+
+	ver, err := d.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("SchemaVersion: %v", err)
+	}
+	if ver != 1 {
+		t.Fatalf("SchemaVersion = %d, want 1", ver)
+	}
+
+	// Insert a row and reopen to ensure migrations are idempotent and data persists across WAL checkpoint.
+	_, err = d.SQL().ExecContext(ctx,
+		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		"example.com", "https://example.com", "Example Site", 100, 100,
+	)
+	if err != nil {
+		t.Fatalf("insert site: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen Open returned error: %v", err)
+	}
+	defer reopened.Close()
+
+	var count int
+	if err := reopened.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM sites;").Scan(&count); err != nil {
+		t.Fatalf("count sites: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("sites count after reopen = %d, want 1", count)
+	}
+}
+
+func TestSchema_StrictModeRejectsInvalidType(t *testing.T) {
+	ctx := context.Background()
+	d, err := OpenInMemory()
+	if err != nil {
+		t.Fatalf("OpenInMemory: %v", err)
+	}
+	defer d.Close()
+
+	// Passing a string into an INTEGER column must fail under STRICT.
+	_, err = d.SQL().ExecContext(ctx,
+		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		"strict.test", "https://strict.test", "Strict", "not-an-integer", 100,
+	)
+	if err == nil {
+		t.Fatal("expected STRICT mode error when inserting text into INTEGER column, got nil")
+	}
+}
+
+func TestSchema_FTSTriggersAutoSync(t *testing.T) {
+	ctx := context.Background()
+	d, err := OpenInMemory()
+	if err != nil {
+		t.Fatalf("OpenInMemory: %v", err)
+	}
+	defer d.Close()
+
+	// 1. Insert site & page and verify trigram FTS5 matches both Chinese and English text.
+	res, err := d.SQL().ExecContext(ctx,
+		`INSERT INTO sites (domain, url, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		"memes.example.com", "https://memes.example.com", "猫咪表情包收集站", "QuickStash demo site", 100, 100,
+	)
+	if err != nil {
+		t.Fatalf("insert site: %v", err)
+	}
+	siteID, _ := res.LastInsertId()
+
+	res, err = d.SQL().ExecContext(ctx,
+		`INSERT INTO pages (site_id, url, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		siteID, "https://memes.example.com/cat/1", "橘猫摊手合集", "可爱搞笑动图", 100, 100,
+	)
+	if err != nil {
+		t.Fatalf("insert page: %v", err)
+	}
+	pageID, _ := res.LastInsertId()
+
+	assertFTSMatchCount(t, d, "sites_fts", "表情包", 1)
+	assertFTSMatchCount(t, d, "sites_fts", "QuickStash", 1)
+	assertFTSMatchCount(t, d, "pages_fts", "橘猫摊手", 1)
+
+	// 2. Update title and verify trigger removes old tokens and indexes new tokens.
+	if _, err := d.SQL().ExecContext(ctx,
+		`UPDATE sites SET title = ?, updated_at = ? WHERE id = ?`,
+		"工具导航站点", 200, siteID,
+	); err != nil {
+		t.Fatalf("update site: %v", err)
+	}
+	assertFTSMatchCount(t, d, "sites_fts", "表情包", 0)
+	assertFTSMatchCount(t, d, "sites_fts", "工具导航", 1)
+
+	if _, err := d.SQL().ExecContext(ctx,
+		`UPDATE pages SET description = ?, updated_at = ? WHERE id = ?`,
+		"精选壁纸收藏", 200, pageID,
+	); err != nil {
+		t.Fatalf("update page: %v", err)
+	}
+	assertFTSMatchCount(t, d, "pages_fts", "可爱搞笑", 0)
+	assertFTSMatchCount(t, d, "pages_fts", "精选壁纸", 1)
+
+	// 3. Delete rows and verify triggers purge FTS entries.
+	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM pages WHERE id = ?`, pageID); err != nil {
+		t.Fatalf("delete page: %v", err)
+	}
+	assertFTSMatchCount(t, d, "pages_fts", "精选壁纸", 0)
+
+	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM sites WHERE id = ?`, siteID); err != nil {
+		t.Fatalf("delete site: %v", err)
+	}
+	assertFTSMatchCount(t, d, "sites_fts", "工具导航", 0)
+
+	// 4. Verify manual FTS rebuild helper succeeds.
+	if err := d.RebuildFTS(ctx); err != nil {
+		t.Fatalf("RebuildFTS: %v", err)
+	}
+}
+
+func TestWithTx_RollbackOnError(t *testing.T) {
+	ctx := context.Background()
+	d, err := OpenInMemory()
+	if err != nil {
+		t.Fatalf("OpenInMemory: %v", err)
+	}
+	defer d.Close()
+
+	sentinel := errors.New("abort transaction")
+	err = d.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
+			"rollback-tag", 100,
+		); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("WithTx err = %v, want %v", err, sentinel)
+	}
+
+	var count int
+	if err := d.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM tags;`).Scan(&count); err != nil {
+		t.Fatalf("count tags: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("tags count = %d, want 0 after rollback", count)
+	}
+}
+
+func TestMigrate_RejectsNewerSchemaVersion(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "future.db")
+
+	d, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := d.SQL().ExecContext(ctx, "PRAGMA user_version = 999;"); err != nil {
+		t.Fatalf("set future user_version: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if _, err := Open(dbPath); err == nil {
+		t.Fatal("expected error when opening database with newer schema version, got nil")
+	}
+}
+
+func assertFTSMatchCount(t *testing.T, d *DB, ftsTable, query string, want int) {
+	t.Helper()
+	var got int
+	stmt := "SELECT COUNT(*) FROM " + ftsTable + " WHERE " + ftsTable + " MATCH ?;"
+	if err := d.SQL().QueryRowContext(context.Background(), stmt, `"`+query+`"`).Scan(&got); err != nil {
+		t.Fatalf("query %s for %q: %v", ftsTable, query, err)
+	}
+	if got != want {
+		t.Fatalf("%s MATCH %q count = %d, want %d", ftsTable, query, got, want)
+	}
+}
