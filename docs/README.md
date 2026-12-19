@@ -21,7 +21,7 @@
 - [信息架构与核心交互设计](./02-design/information-architecture.md) — 实体层级、标签交并集与继承规则、图库/视频浏览与重建交互
 
 ### 03 技术架构（`03-architecture/`）
-- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、低磁盘损耗红线、检索/继承备选思路与轻指纹重建（表结构待从功能重设计）
+- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、SQLite 配置、按业务拆分的表结构、Go 内存标签运算与轻指纹重建
 - [运行时通信与媒体服务架构](./03-architecture/runtime-and-media-bridge.md) — MyGo 四层通信、本地回环媒体服务与可选 FFmpeg 启动探测及功能分级
 - [前端架构与技术选型](./03-architecture/frontend-architecture.md) — React 19 + Tailwind CSS v4 + Radix/shadcn + Zustand + TanStack Virtual 选型与状态边界
 
