@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -67,8 +68,12 @@ func TestBootstrapAndSaveLoad(t *testing.T) {
 			t.Fatalf("expected %q to be a directory", dir)
 		}
 	}
-	if _, err := os.Stat(paths.ConfigFile); err != nil {
+	raw, err := os.ReadFile(paths.ConfigFile)
+	if err != nil {
 		t.Fatalf("expected default config.toml to be created: %v", err)
+	}
+	if strings.Contains(string(raw), "\n  ") {
+		t.Fatalf("expected unindented config.toml, got:\n%s", string(raw))
 	}
 	if cfg.UI.Theme != "system" {
 		t.Fatalf("got default theme %q, want %q", cfg.UI.Theme, "system")

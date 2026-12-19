@@ -165,7 +165,10 @@ func Save(path string, cfg Config) error {
 	}
 
 	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
+	enc := toml.NewEncoder(&buf)
+	// Keep generated config.toml flat (no leading indentation under tables).
+	enc.Indent = ""
+	if err := enc.Encode(cfg); err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
 
