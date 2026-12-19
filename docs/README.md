@@ -15,16 +15,20 @@
 ## 文档列表
 
 ### 01 产品与需求（`01-product/`）
-- _待补充_
+- [产品概览](./01-product/overview.md) — 产品定位、核心场景、分阶段 MVP 范围与不做项
 
 ### 02 UI / UX 设计（`02-design/`）
-- _待补充_
+- [信息架构与核心交互设计](./02-design/information-architecture.md) — 实体层级、标签交并集与继承规则、图库/视频浏览与重建交互
 
 ### 03 技术架构（`03-architecture/`）
-- _待补充_
+- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、低磁盘损耗红线、SQLite 表结构、FTS5 检索与轻指纹快速重建
 
 ### 04 决策记录（`04-decisions/`）
+- [ADR-0001：存储引擎与媒体元数据架构选型](./04-decisions/0001-storage-and-metadata-architecture.md) — 纯 Go SQLite + FTS5 选型对比与元数据存放取舍
 - [ADR 模板](./04-decisions/_template.md) — 新建决策记录时复制使用
+
+### 99 草稿与备忘（`99-notes/`，非正式依据）
+- [草稿：手机收集与多端同步方案备选](./99-notes/sync-and-mobile-inbox.md) — 手机到 PC 收集与多端手动同步合并备选思路
 
 ---
 
