@@ -21,7 +21,7 @@
 - [信息架构与核心交互设计](./02-design/information-architecture.md) — 实体层级、标签交并集与继承规则、图库/视频浏览与重建交互
 
 ### 03 技术架构（`03-architecture/`）
-- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、低磁盘损耗红线、SQLite 表结构、FTS5 检索与轻指纹快速重建
+- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、低磁盘损耗红线、检索/继承备选思路与轻指纹重建（表结构待从功能重设计）
 
 ### 04 决策记录（`04-decisions/`）
 - [ADR-0001：存储引擎与媒体元数据架构选型](./04-decisions/0001-storage-and-metadata-architecture.md) — 纯 Go SQLite + FTS5 选型对比与元数据存放取舍
@@ -29,6 +29,7 @@
 
 ### 99 草稿与备忘（`99-notes/`，非正式依据）
 - [草稿：手机收集与多端同步方案备选](./99-notes/sync-and-mobile-inbox.md) — 手机到 PC 收集与多端手动同步合并备选思路
+- [草稿：运行时通信、本地媒体服务与 FFmpeg 备选方案](./99-notes/runtime-media-and-webview-options.md) — WebView 传数/本地媒体服务、视频缩略图与内嵌 FFmpeg 权衡草稿
 
 ---
 
