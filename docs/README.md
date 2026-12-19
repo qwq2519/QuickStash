@@ -22,14 +22,16 @@
 
 ### 03 技术架构（`03-architecture/`）
 - [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、低磁盘损耗红线、检索/继承备选思路与轻指纹重建（表结构待从功能重设计）
+- [运行时通信与媒体服务架构](./03-architecture/runtime-and-media-bridge.md) — MyGo 四层通信、本地回环媒体服务与可选 FFmpeg 启动探测及功能分级
+- [前端架构与技术选型](./03-architecture/frontend-architecture.md) — React 19 + Tailwind CSS v4 + Radix/shadcn + Zustand + TanStack Virtual 选型与状态边界
 
 ### 04 决策记录（`04-decisions/`）
 - [ADR-0001：存储引擎与媒体元数据架构选型](./04-decisions/0001-storage-and-metadata-architecture.md) — 纯 Go SQLite + FTS5 选型对比与元数据存放取舍
+- [ADR-0002：前后端通信与可选 FFmpeg 架构选型](./04-decisions/0002-runtime-bridge-and-optional-ffmpeg.md) — 四层通信替代自定义协议/gRPC 及外部可选 FFmpeg 决策理由
 - [ADR 模板](./04-decisions/_template.md) — 新建决策记录时复制使用
 
 ### 99 草稿与备忘（`99-notes/`，非正式依据）
 - [草稿：手机收集与多端同步方案备选](./99-notes/sync-and-mobile-inbox.md) — 手机到 PC 收集与多端手动同步合并备选思路
-- [草稿：运行时通信、本地媒体服务与 FFmpeg 备选方案](./99-notes/runtime-media-and-webview-options.md) — WebView 传数/本地媒体服务、视频缩略图与内嵌 FFmpeg 权衡草稿
 
 ---
 
