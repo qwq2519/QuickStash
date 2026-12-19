@@ -55,6 +55,19 @@ type runtimeApp struct {
 	mainWin *mygo.Window
 }
 
+// isBindingGenerationMode reports whether the binary was launched by `mygo generate`
+// solely to emit TypeScript bindings.
+func isBindingGenerationMode() bool {
+	return os.Getenv("MYGO_GENERATE") != ""
+}
+
+// runBindingsGenerate registers MyGo bindings without initializing config, logs, or SQLite,
+// then lets mygo.App.Run emit src/mygo.ts and exit immediately.
+func runBindingsGenerate() error {
+	(&runtimeApp{}).registerBindings()
+	return mygo.App.Run()
+}
+
 // runApp wires backend foundations, registers MyGo bindings/window hooks, runs the
 // desktop event loop, and guarantees reverse-order shutdown on exit.
 func runApp() error {
