@@ -1,8 +1,10 @@
 -- MVP 1: Unified tag dictionary and per-domain tag join tables.
+-- Tag names use SQLite's default BINARY collation (case-sensitive, e.g. "goland" and "Goland"
+-- can coexist) and store flat "::"-delimited multi-level names for frontend tree display.
 
 CREATE TABLE IF NOT EXISTS tags (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name       TEXT NOT NULL UNIQUE,
     created_at INTEGER NOT NULL
 ) STRICT;
 

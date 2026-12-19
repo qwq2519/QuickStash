@@ -205,6 +205,41 @@ func TestMigrate_RejectsNewerSchemaVersion(t *testing.T) {
 	}
 }
 
+func TestSchema_TagsCaseSensitiveUnique(t *testing.T) {
+	ctx := context.Background()
+	d, err := OpenInMemory()
+	if err != nil {
+		t.Fatalf("OpenInMemory: %v", err)
+	}
+	defer d.Close()
+
+	// Different casing must coexist as separate tags.
+	for _, name := range []string{"goland", "Goland"} {
+		if _, err := d.SQL().ExecContext(ctx,
+			`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
+			name, 100,
+		); err != nil {
+			t.Fatalf("insert tag %q: %v", name, err)
+		}
+	}
+
+	// Exact duplicate must still be rejected by UNIQUE constraint.
+	if _, err := d.SQL().ExecContext(ctx,
+		`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
+		"goland", 200,
+	); err == nil {
+		t.Fatal("expected UNIQUE constraint error for exact duplicate tag name, got nil")
+	}
+
+	var count int
+	if err := d.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM tags;`).Scan(&count); err != nil {
+		t.Fatalf("count tags: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("tags count = %d, want 2", count)
+	}
+}
+
 func assertFTSMatchCount(t *testing.T, d *DB, ftsTable, query string, want int) {
 	t.Helper()
 	var got int

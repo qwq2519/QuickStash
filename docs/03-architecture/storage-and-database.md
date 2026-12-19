@@ -169,7 +169,7 @@ CREATE INDEX idx_media_files_quick_hash ON media_files(file_size, quick_hash);
 
 CREATE TABLE tags (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name       TEXT NOT NULL UNIQUE, -- 区分大小写；平铺存储含 "::" 的多级标签名
     created_at INTEGER NOT NULL
 ) STRICT;
 
