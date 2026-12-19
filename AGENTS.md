@@ -53,3 +53,4 @@ taskkill.exe /F /IM QuickStash.exe 2>/dev/null || true
    - **区分定稿、决策与草稿**：`docs/01-product/`、`02-design/`、`03-architecture/` 只保留最新定稿结论；选型理由与方案权衡记入 `docs/04-decisions/`（参考 `_template.md`）；未定稿的发散讨论放 `docs/99-notes/`，定稿后及时提炼并清理。
    - **单一事实来源**：同一事实（如表结构、接口定义、产品范围）只在一处写完整定义，其他文档使用相对路径链接引用，不复制粘贴。
    - **同步更新索引与状态**：正式文档顶部保留 `status` / `updated` / `summary` Frontmatter；新增、重命名或废弃文档时同步更新 `docs/README.md`。
+8. **前端开发规范（`src/`）**：改动 `src/` 下前端代码前，先阅读 [src/AGENTS.md](./src/AGENTS.md)，遵守目录分层、React/TypeScript、样式与虚拟滚动等前端约束。
