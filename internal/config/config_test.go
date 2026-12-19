@@ -58,7 +58,7 @@ func TestBootstrapAndSaveLoad(t *testing.T) {
 	}
 
 	// Verify all managed subdirectories and default config.toml were created.
-	for _, dir := range []string{paths.Root, paths.FilesDir, paths.IconsDir, paths.CacheDir, paths.ToolsDir} {
+	for _, dir := range []string{paths.Root, paths.FilesDir, paths.IconsDir, paths.CacheDir, paths.LogsDir, paths.ToolsDir} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatalf("expected directory %q to exist: %v", dir, err)
@@ -73,9 +73,14 @@ func TestBootstrapAndSaveLoad(t *testing.T) {
 	if cfg.UI.Theme != "system" {
 		t.Fatalf("got default theme %q, want %q", cfg.UI.Theme, "system")
 	}
+	if cfg.Log.Level != "info" || cfg.Log.RetentionDays != DefaultLogRetentionDays {
+		t.Fatalf("got default log config %+v, want level=info retention=%d", cfg.Log, DefaultLogRetentionDays)
+	}
 
 	// Update config, save, and reload.
 	cfg.UI.Theme = "dark"
+	cfg.Log.Level = "debug"
+	cfg.Log.RetentionDays = 14
 	cfg.Tools.FFmpegPath = "/opt/tools/ffmpeg"
 	cfg.Tools.ExternalPlayerPath = "C:\\Tools\\mpv.exe"
 	if err := Save(paths.ConfigFile, cfg); err != nil {

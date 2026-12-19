@@ -17,12 +17,13 @@ summary: QuickStash 便携目录结构、SQLite 运行配置、按业务拆分�
 ```text
 QuickStashData/               # 可整体拷贝迁移的便携主目录
 ├── quickstash.db             # 核心单文件数据库（纯 Go SQLite，WAL 模式）
-├── config.toml               # 轻量软件配置（TOML 格式：界面偏好、FFmpeg/外部播放器路径等）
+├── config.toml               # 轻量软件配置（TOML 格式：界面偏好、日志级别/保留天数、FFmpeg/外部播放器路径等）
 ├── files/                    # 托管附件目录（按 YYYY/MM/ 平铺，明文可直接打开，非黑盒）
 ├── icons/                    # 抓取的站点图标（随主库保留）
 ├── inbox/                    # 待整理收件箱目录（MVP 3 启用）
 ├── tools/                    # 可选旁路工具目录（如按需放入的精简版 ffmpeg/ffprobe）
 └── cache/                    # 缩略图缓存（按 quick_hash 命名，有容量上限，备份可直接跳过）
+    └── logs/                 # 按天切分的标准库 log/slog 运行日志（quickstash-YYYY-MM-DD.log，默认留 7 天）
 ```
 
 ## 2. SQLite 运行配置、迁移与低磁盘损耗红线

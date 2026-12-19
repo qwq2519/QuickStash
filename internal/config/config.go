@@ -27,12 +27,14 @@ type Paths struct {
 	FilesDir   string
 	IconsDir   string
 	CacheDir   string
+	LogsDir    string
 	ToolsDir   string
 }
 
 // Config represents user-editable settings persisted in config.toml.
 type Config struct {
 	UI    UIConfig    `toml:"ui" json:"ui"`
+	Log   LogConfig   `toml:"log" json:"log"`
 	Tools ToolsConfig `toml:"tools" json:"tools"`
 }
 
@@ -40,6 +42,14 @@ type Config struct {
 type UIConfig struct {
 	// Theme is one of "system", "light", or "dark".
 	Theme string `toml:"theme" json:"theme"`
+}
+
+// LogConfig stores local file logging settings under QuickStashData/cache/logs/.
+type LogConfig struct {
+	// Level is one of "debug", "info", "warn", or "error".
+	Level string `toml:"level" json:"level"`
+	// RetentionDays controls how many days of daily log files to keep.
+	RetentionDays int `toml:"retention_days" json:"retentionDays"`
 }
 
 // ToolsConfig stores optional external binary paths (zero hard runtime dependency).
@@ -53,6 +63,10 @@ func DefaultConfig() Config {
 	return Config{
 		UI: UIConfig{
 			Theme: "system",
+		},
+		Log: LogConfig{
+			Level:         "info",
+			RetentionDays: DefaultLogRetentionDays,
 		},
 	}
 }
@@ -101,6 +115,7 @@ func NewPaths(root string) (Paths, error) {
 		FilesDir:   filepath.Join(absRoot, "files"),
 		IconsDir:   filepath.Join(absRoot, "icons"),
 		CacheDir:   filepath.Join(absRoot, "cache"),
+		LogsDir:    filepath.Join(absRoot, "cache", "logs"),
 		ToolsDir:   filepath.Join(absRoot, "tools"),
 	}, nil
 }
@@ -112,6 +127,7 @@ func (p Paths) EnsureDirs() error {
 		p.FilesDir,
 		p.IconsDir,
 		p.CacheDir,
+		p.LogsDir,
 		p.ToolsDir,
 	}
 	for _, dir := range dirs {
@@ -219,6 +235,15 @@ func normalizeConfig(cfg *Config) {
 		cfg.UI.Theme = strings.ToLower(strings.TrimSpace(cfg.UI.Theme))
 	default:
 		cfg.UI.Theme = "system"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Log.Level)) {
+	case "debug", "info", "warn", "error":
+		cfg.Log.Level = strings.ToLower(strings.TrimSpace(cfg.Log.Level))
+	default:
+		cfg.Log.Level = "info"
+	}
+	if cfg.Log.RetentionDays <= 0 {
+		cfg.Log.RetentionDays = DefaultLogRetentionDays
 	}
 	cfg.Tools.FFmpegPath = strings.TrimSpace(cfg.Tools.FFmpegPath)
 	cfg.Tools.ExternalPlayerPath = strings.TrimSpace(cfg.Tools.ExternalPlayerPath)
