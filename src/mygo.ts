@@ -14,8 +14,8 @@ export interface SystemInfo {
 // ---- Services ----
 
 /**
- * Greeter is callable from the frontend: `mygo generate` turns its methods
- * into typed TypeScript functions in src/mygo.ts.
+ * Greeter is the starter MyGo binding kept temporarily until src/main.ts
+ * migrates to the real React UI and internal/api services.
  */
 export const Greeter = {
   /** Greet returns a greeting for name. */
@@ -28,6 +28,6 @@ export const Greeter = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
-  /** Tick is sent to the page every second. */
+  /** Tick is the starter event kept temporarily alongside Greeter for src/main.ts. */
   tick: event<string>("tick"),
 } as const;
