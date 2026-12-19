@@ -8,7 +8,7 @@
 | :--- | :--- |
 | `bun run dev:web` | 前端界面热更新（Windows 浏览器打开 `http://localhost:5173`，涉及 Go 后端调用需进 `.exe` 验证） |
 | `bun run generate` | 同步 Go 绑定到 `src/mygo.ts`（修改 `mygo.Bind(...)` 或 `mygo.NewEvent(...)` 后必跑） |
-| `bun run check` | 本地全量自检（`typecheck` + `mygo vet .` + `CGO_ENABLED=0 go test ./...`） |
+| `bun run check` | 本地全量自检（`typecheck` + `mygo vet .` + `CGO_ENABLED=0 go vet ./...` + `CGO_ENABLED=0 staticcheck ./...` + `CGO_ENABLED=0 go test ./...`） |
 | `bun run build:win` | 编译 Windows 调试版 `.exe`（前后端全量，保留 WebView 开发者工具，跳过安装包） |
 | `bun run build:win:go` | 仅改 Go 代码时快速重编 Windows 调试版 `.exe`（跳过 Vite 构建） |
 | `bun run build:win:release` | 编译 Windows 正式版 `.exe`（无调试工具，输出到 `build/windows-amd64/QuickStash.exe`） |
