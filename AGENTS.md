@@ -57,3 +57,4 @@ taskkill.exe /F /IM QuickStash.exe 2>/dev/null || true
    - **单一事实来源**：同一事实（如表结构、接口定义、产品范围）只在一处写完整定义，其他文档使用相对路径链接引用，不复制粘贴。
    - **同步更新索引与状态**：正式文档顶部保留 `status` / `updated` / `summary` Frontmatter；新增、重命名或废弃文档时同步更新 `docs/README.md`。
 8. **前端开发规范（`src/`）**：改动 `src/` 下前端代码前，先阅读 [src/AGENTS.md](./src/AGENTS.md)，遵守目录分层、React/TypeScript、样式与虚拟滚动等前端约束。
+9. **Go 后端开发与代码优化规范（`internal/` 及根包 Go 代码）**：改动 Go 代码（含根目录 `main.go`、`bootstrap.go` 与 `internal/`）或执行 Go 代码简化、拆分、重构前，先阅读 [internal/AGENTS.md](./internal/AGENTS.md)，遵守包分层、MyGo 契约、SQLite/句柄/并发红线与重构子 Agent 执行协议。

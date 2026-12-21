@@ -25,6 +25,11 @@
 - [运行时通信与媒体服务架构](./03-architecture/runtime-and-media-bridge.md) — MyGo 四层通信、本地回环媒体服务与可选 FFmpeg 启动探测及功能分级
 - [前端架构与技术选型](./03-architecture/frontend-architecture.md) — React 19 + Tailwind CSS v4 + Radix/shadcn + Zustand + TanStack Virtual 选型与状态边界
 
+### 开发与重构执行规范（高优先级，单一事实来源）
+- [根目录协作与构建规范](../AGENTS.md) — WSL → Windows 构建、自检、Git 人工 Review 工作流与文档维护规则
+- [Go 开发、简化与重构规范](../internal/AGENTS.md) — Go 包分层、MyGo/JSON 契约、SQLite/句柄/并发红线、拆分阈值、注释策略与重构子 Agent 执行协议
+- [前端开发规范](../src/AGENTS.md) — 前端目录分层、React 19 / TypeScript、Tailwind Token 与虚拟滚动约束
+
 ### 04 决策记录（`04-decisions/`）
 - [ADR-0001：存储引擎与媒体元数据架构选型](./04-decisions/0001-storage-and-metadata-architecture.md) — 纯 Go SQLite + FTS5 选型对比与元数据存放取舍
 - [ADR-0002：前后端通信与可选 FFmpeg 架构选型](./04-decisions/0002-runtime-bridge-and-optional-ffmpeg.md) — 四层通信替代自定义协议/gRPC 及外部可选 FFmpeg 决策理由
