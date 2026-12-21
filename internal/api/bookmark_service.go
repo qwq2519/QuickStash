@@ -104,19 +104,6 @@ func (a *BookmarkService) ListSites(ctx context.Context, in bookmark.ListSitesIn
 	return sites, nil
 }
 
-// ListChildren returns child pages owned by ParentID with sorting and optional pagination.
-func (a *BookmarkService) ListChildren(ctx context.Context, in bookmark.ListChildrenInput) (bookmark.BookmarkListResult, error) {
-	if a == nil || a.svc == nil {
-		return bookmark.BookmarkListResult{}, errBookmarkServiceUnavailable
-	}
-	res, err := a.svc.ListChildren(ctx, in)
-	if err != nil {
-		logUnexpectedBookmarkErr("list children", err, "parent_id", in.ParentID)
-		return bookmark.BookmarkListResult{}, err
-	}
-	return res, nil
-}
-
 // Search runs combined full-text and multi-tag AND/OR/NOT filtering across sites and pages as peers.
 func (a *BookmarkService) Search(ctx context.Context, in bookmark.SearchInput) (bookmark.SearchResult, error) {
 	if a == nil || a.svc == nil {

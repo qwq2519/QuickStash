@@ -100,20 +100,6 @@ type ListSitesInput struct {
 	SortBy SortOrder `json:"sortBy"`
 }
 
-// ListChildrenInput sorts and optionally paginates child pages belonging to a site root.
-type ListChildrenInput struct {
-	ParentID int64     `json:"parentId"`
-	SortBy   SortOrder `json:"sortBy"`
-	Limit    int       `json:"limit"`
-	Offset   int       `json:"offset"`
-}
-
-// BookmarkListResult returns a slice of BookmarkSummary entries and total count.
-type BookmarkListResult struct {
-	Items []BookmarkSummary `json:"items"`
-	Total int               `json:"total"`
-}
-
 // --- URL Inspection & Creation ---
 
 // InspectURL validates and normalizes rawURL, previews the owning site root (if any),
@@ -232,12 +218,13 @@ func (s *Service) createChildPage(ctx context.Context, parsed ParsedURL, in Crea
 			}
 			if !found {
 				site, txErr = s.repo.create(ctx, tx, Bookmark{
-					ParentID:  0,
-					Domain:    parsed.Domain,
-					URL:       parsed.SiteURL,
-					Title:     parsed.Domain,
-					CreatedAt: now,
-					UpdatedAt: now,
+					ParentID:   0,
+					Domain:     parsed.Domain,
+					URL:        parsed.SiteURL,
+					Title:      parsed.Domain,
+					FaviconKey: strings.TrimSpace(in.FaviconKey),
+					CreatedAt:  now,
+					UpdatedAt:  now,
 				})
 				if txErr != nil {
 					return txErr
@@ -354,12 +341,17 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 			return txErr
 		}
 
+		title := strings.TrimSpace(in.Title)
+		if existing.IsSite() {
+			title = cmp.Or(title, parsed.Domain)
+		}
+
 		updated, txErr = s.repo.update(ctx, tx, Bookmark{
 			ID:          in.ID,
 			ParentID:    targetParentID,
 			Domain:      parsed.Domain,
 			URL:         parsed.NormalizedURL,
-			Title:       strings.TrimSpace(in.Title),
+			Title:       title,
 			Description: strings.TrimSpace(in.Description),
 			FaviconKey:  strings.TrimSpace(in.FaviconKey),
 			UpdatedAt:   s.now(),
@@ -471,40 +463,6 @@ func (s *Service) ListSites(ctx context.Context, in ListSitesInput) ([]BookmarkS
 		}
 	}
 	return out, nil
-}
-
-// ListChildren returns a compact, sorted, and optionally paginated list of child pages
-// owned by ParentID.
-func (s *Service) ListChildren(ctx context.Context, in ListChildrenInput) (BookmarkListResult, error) {
-	if err := validatePositiveID(in.ParentID); err != nil {
-		return BookmarkListResult{}, err
-	}
-	sortBy, err := normalizeSortOrder(in.SortBy)
-	if err != nil {
-		return BookmarkListResult{}, err
-	}
-
-	if _, err := s.repo.getByID(ctx, s.db.SQL(), in.ParentID); err != nil {
-		return BookmarkListResult{}, err
-	}
-
-	children, total, err := s.repo.listChildren(ctx, s.db.SQL(), in.ParentID, sortBy, in.Limit, in.Offset)
-	if err != nil {
-		return BookmarkListResult{}, err
-	}
-	if len(children) == 0 {
-		return BookmarkListResult{Items: []BookmarkSummary{}, Total: total}, nil
-	}
-
-	tagsByID := s.tags.GetBookmarkTagsBatch(bookmarkIDs(children))
-	items := make([]BookmarkSummary, len(children))
-	for i, child := range children {
-		items[i] = BookmarkSummary{
-			Bookmark: child,
-			OwnTags:  nonNilTags(tagsByID[child.ID].Own),
-		}
-	}
-	return BookmarkListResult{Items: items, Total: total}, nil
 }
 
 // --- Internal Helpers ---

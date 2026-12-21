@@ -146,46 +146,6 @@ func (r *repo) listSites(ctx context.Context, q db.DBTX, sortBy SortOrder) ([]Bo
 	return sites, nil
 }
 
-// listChildren returns a sorted, optionally paginated slice of child bookmarks owned by
-// parentID along with the total matching count before pagination.
-func (r *repo) listChildren(
-	ctx context.Context,
-	q db.DBTX,
-	parentID int64,
-	sortBy SortOrder,
-	limit, offset int,
-) ([]Bookmark, int, error) {
-	total, err := r.countChildren(ctx, q, parentID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if total == 0 {
-		return []Bookmark{}, 0, nil
-	}
-
-	query := fmt.Sprintf(
-		`SELECT %s FROM bookmarks WHERE parent_id = ? ORDER BY %s`,
-		bookmarkSelectCols,
-		childOrderClause(sortBy),
-	)
-	args := []any{parentID}
-	if limit > 0 {
-		query += ` LIMIT ? OFFSET ?`
-		args = append(args, limit, max(offset, 0))
-	} else if offset > 0 {
-		// SQLite requires LIMIT -1 when OFFSET is specified without an upper bound.
-		query += ` LIMIT -1 OFFSET ?`
-		args = append(args, offset)
-	}
-	query += `;`
-
-	items, err := db.QueryAll(ctx, q, query, scanBookmark, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("list children for bookmark id=%d: %w", parentID, err)
-	}
-	return items, total, nil
-}
-
 func (r *repo) getByIDs(ctx context.Context, q db.DBTX, ids []int64) (map[int64]Bookmark, error) {
 	out := make(map[int64]Bookmark, len(ids))
 	for start := 0; start < len(ids); start += maxSQLBindBatch {

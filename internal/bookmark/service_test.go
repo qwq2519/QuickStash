@@ -61,11 +61,13 @@ func TestServiceCreateBookmarkAutoSiteAndExplicitParent(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
 
-	// 1. Subpage URL with ParentID == 0 auto-creates the "github.com" site root and registers both.
+	// 1. Subpage URL with ParentID == 0 auto-creates the "github.com" site root,
+	// propagating FaviconKey to the new site root and registering both in the tag index.
 	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   "https://www.github.com/egoist/mygo?utm_source=test",
-		Title: "MyGo",
-		Tags:  []string{"dev::go", "desktop"},
+		URL:        "https://www.github.com/egoist/mygo?utm_source=test",
+		Title:      "MyGo",
+		FaviconKey: "github1234.png",
+		Tags:       []string{"dev::go", "desktop"},
 	})
 	if err != nil {
 		t.Fatalf("CreateBookmark page1: %v", err)
@@ -73,8 +75,8 @@ func TestServiceCreateBookmarkAutoSiteAndExplicitParent(t *testing.T) {
 	if page1.IsSite() {
 		t.Fatalf("expected child page, got site root: %+v", page1)
 	}
-	if page1.Parent == nil || page1.Parent.Domain != "github.com" || page1.Parent.URL != "https://github.com" {
-		t.Fatalf("auto-created parent ref = %+v, want github.com", page1.Parent)
+	if page1.Parent == nil || page1.Parent.Domain != "github.com" || page1.Parent.URL != "https://github.com" || page1.Parent.FaviconKey != "github1234.png" {
+		t.Fatalf("auto-created parent ref = %+v, want github.com with faviconKey", page1.Parent)
 	}
 	if len(page1.OwnTags) != 2 || len(page1.InheritedTags) != 0 {
 		t.Fatalf("page1 tags = (own=%v, inherited=%v), want 2/0", page1.OwnTags, page1.InheritedTags)
@@ -255,6 +257,17 @@ func TestServiceUpdateParentMigrationAndHierarchyGuards(t *testing.T) {
 		t.Fatalf("inherited tags after move = %v, want [from_b]", moved.InheritedTags)
 	}
 
+	// Clearing a site root's title via Update falls back to its normalized domain,
+	// whereas child pages may keep an empty title.
+	clearedSite, err := svc.Update(ctx, UpdateBookmarkInput{
+		ID:    siteA.ID,
+		URL:   siteA.URL,
+		Title: "   ",
+	})
+	if err != nil || clearedSite.Title != "site-a.dev" {
+		t.Fatalf("Update blank site title = (%+v, %v), want fallback %q", clearedSite, err, "site-a.dev")
+	}
+
 	tagA := siteA.OwnTags[0].ID
 	tagB := siteB.OwnTags[0].ID
 	if got := tagSvc.MatchBookmarks(tag.Filter{All: []int64{tagB}}); !slices.Equal(got.IDs, []int64{siteB.ID, page1.ID}) {
@@ -323,15 +336,9 @@ func TestServiceDeleteProtectionAndAttachmentHook(t *testing.T) {
 	}
 }
 
-func TestServiceInspectURLAndListChildren(t *testing.T) {
+func TestServiceInspectURL(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newTestService(t, ServiceOptions{})
-
-	var tick int64 = 100
-	svc.now = func() int64 {
-		tick += 10
-		return tick
-	}
 
 	p1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://www.go.dev/doc/?utm_source=x",
@@ -340,13 +347,6 @@ func TestServiceInspectURLAndListChildren(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("CreateBookmark p1: %v", err)
-	}
-	p2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   "https://go.dev/blog",
-		Title: "Alpha",
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark p2: %v", err)
 	}
 
 	// InspectURL returns normalized preview, isRootUrl flag, site preview, and duplicate matches.
@@ -376,20 +376,5 @@ func TestServiceInspectURLAndListChildren(t *testing.T) {
 	}
 	if _, err := svc.InspectURL(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("InspectURL invalid err = %v, want ErrInvalidURL", err)
-	}
-
-	// ListChildren returns compact BookmarkSummary entries sorted by title.
-	listed, err := svc.ListChildren(ctx, ListChildrenInput{
-		ParentID: p1.ParentID,
-		SortBy:   SortTitleAsc,
-	})
-	if err != nil || listed.Total != 2 || len(listed.Items) != 2 {
-		t.Fatalf("ListChildren = (%+v, %v), want 2 items", listed, err)
-	}
-	if listed.Items[0].ID != p2.ID || listed.Items[1].ID != p1.ID {
-		t.Errorf("ListChildren order = [%d %d], want [%d %d]", listed.Items[0].ID, listed.Items[1].ID, p2.ID, p1.ID)
-	}
-	if len(listed.Items[1].OwnTags) != 1 || listed.Items[1].OwnTags[0].Name != "lang" {
-		t.Errorf("expected p1 ownTags=[lang], got %+v", listed.Items[1].OwnTags)
 	}
 }

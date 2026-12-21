@@ -119,7 +119,7 @@ func TestRepoCRUDAndConstraints(t *testing.T) {
 	}
 }
 
-func TestRepoListSitesAndChildrenSortingPagination(t *testing.T) {
+func TestRepoListSitesSorting(t *testing.T) {
 	ctx := context.Background()
 	database, r := openTestRepo(t)
 	q := database.SQL()
@@ -154,21 +154,6 @@ func TestRepoListSitesAndChildrenSortingPagination(t *testing.T) {
 		if !slices.Equal(gotIDs, tc.wantIDs) {
 			t.Errorf("listSites(%s) = %v, want %v", tc.sortBy, gotIDs, tc.wantIDs)
 		}
-	}
-
-	// Child listing with sorting and pagination.
-	c1, _ := r.create(ctx, q, Bookmark{ParentID: s1.ID, Domain: s1.Domain, URL: "https://zeta.dev/b", Title: "Beta", CreatedAt: 100, UpdatedAt: 200})
-	c2, _ := r.create(ctx, q, Bookmark{ParentID: s1.ID, Domain: s1.Domain, URL: "https://zeta.dev/a", Title: "Alpha", CreatedAt: 300, UpdatedAt: 150})
-	c3, _ := r.create(ctx, q, Bookmark{ParentID: s1.ID, Domain: s1.Domain, URL: "https://zeta.dev/c", Title: "Gamma", CreatedAt: 200, UpdatedAt: 300})
-
-	items, total, err := r.listChildren(ctx, q, s1.ID, SortTitleAsc, 1, 1)
-	if err != nil || total != 3 || len(items) != 1 || items[0].ID != c1.ID {
-		t.Fatalf("listChildren paginated = (items=%+v, total=%d, err=%v), want total=3 item=c1", items, total, err)
-	}
-
-	byCreated, total, err := r.listChildren(ctx, q, s1.ID, SortCreatedDesc, 0, 0)
-	if err != nil || total != 3 || !slices.Equal([]int64{byCreated[0].ID, byCreated[1].ID, byCreated[2].ID}, []int64{c2.ID, c3.ID, c1.ID}) {
-		t.Fatalf("listChildren created_desc = (%+v, total=%d, err=%v), want [c2 c3 c1]", byCreated, total, err)
 	}
 }
 

@@ -34,7 +34,6 @@ func TestBookmarkService_NilSafety(t *testing.T) {
 				{"Update", func() error { _, err := tc.svc.Update(ctx, bookmark.UpdateBookmarkInput{}); return err }()},
 				{"Delete", tc.svc.Delete(ctx, 1, bookmark.DeleteOptions{})},
 				{"ListSites", func() error { _, err := tc.svc.ListSites(ctx, bookmark.ListSitesInput{}); return err }()},
-				{"ListChildren", func() error { _, err := tc.svc.ListChildren(ctx, bookmark.ListChildrenInput{}); return err }()},
 				{"Search", func() error { _, err := tc.svc.Search(ctx, bookmark.SearchInput{}); return err }()},
 				{"FetchPageMeta", func() error { _, err := tc.svc.FetchPageMeta(ctx, "https://go.dev"); return err }()},
 				{"FetchFavicon", func() error { _, err := tc.svc.FetchFavicon(ctx, "https://go.dev"); return err }()},
@@ -106,11 +105,11 @@ func TestBookmarkService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 		t.Fatalf("CreateBookmark tags did not marshal as empty arrays: %s", siteJSON)
 	}
 
-	children, err := apiSvc.ListChildren(ctx, bookmark.ListChildrenInput{ParentID: site.ID})
+	scopedSearch, err := apiSvc.Search(ctx, bookmark.SearchInput{ParentID: site.ID})
 	if err != nil {
-		t.Fatalf("ListChildren: %v", err)
+		t.Fatalf("Search(parentId): %v", err)
 	}
-	assertJSON("ListChildren", children, `{"items":[],"total":0}`)
+	assertJSON("Search(parentId)", scopedSearch, `{"items":[],"total":0}`)
 }
 
 func TestBookmarkService_EndToEnd(t *testing.T) {

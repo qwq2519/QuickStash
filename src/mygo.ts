@@ -33,11 +33,6 @@ export interface BookmarkDetail {
   attachmentCount: number;
 }
 
-export interface BookmarkListResult {
-  items: BookmarkSummary[];
-  total: number;
-}
-
 export interface BookmarkRef {
   id: number;
   domain: string;
@@ -91,13 +86,6 @@ export interface Filter {
   all: number[];
   any: number[];
   exclude: number[];
-}
-
-export interface ListChildrenInput {
-  parentId: number;
-  sortBy: SortOrder;
-  limit: number;
-  offset: number;
 }
 
 export interface ListSitesInput {
@@ -215,8 +203,6 @@ export const BookmarkService = {
    * previews the owning site root, and checks for duplicates.
    */
   inspectURL: bind<[string], URLInspectResult>("BookmarkService.InspectURL", (rawURL: string) => [rawURL]),
-  /** ListChildren returns child pages owned by ParentID with sorting and optional pagination. */
-  listChildren: bind<[ListChildrenInput], BookmarkListResult>("BookmarkService.ListChildren", (in_: ListChildrenInput) => [in_]),
   /** ListSites returns all site roots ordered by SortBy with child counts and direct tags. */
   listSites: bind<[ListSitesInput], BookmarkSummary[]>("BookmarkService.ListSites", (in_: ListSitesInput) => [in_]),
   /** Search runs combined full-text and multi-tag AND/OR/NOT filtering across sites and pages as peers. */
