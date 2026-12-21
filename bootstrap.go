@@ -11,8 +11,10 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"quickstash/internal/api"
 	"quickstash/internal/config"
 	"quickstash/internal/db"
+	"quickstash/internal/tag"
 )
 
 // Greeter is the starter MyGo binding kept temporarily until src/main.ts
@@ -51,6 +53,7 @@ type runtimeApp struct {
 	cfg    config.Config
 	logger *config.Logger
 	db     *db.DB
+	tags   *tag.Service
 
 	mainWin *mygo.Window
 }
@@ -131,6 +134,16 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 		slog.Info("database ready", "path", paths.DBFile, "schema_version", schemaVer)
 	}
 
+	tagSvc, err := tag.NewService(ctx, database)
+	if err != nil {
+		slog.Error("failed to initialize tag service", "err", err)
+		cancel()
+		_ = database.Close()
+		_ = logger.Close()
+		return nil, fmt.Errorf("init tag service: %w", err)
+	}
+	slog.Info("tag index ready", "tag_count", len(tagSvc.ListTags()))
+
 	return &runtimeApp{
 		ctx:    ctx,
 		cancel: cancel,
@@ -138,12 +151,16 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 		cfg:    cfg,
 		logger: logger,
 		db:     database,
+		tags:   tagSvc,
 	}, nil
 }
 
 func (a *runtimeApp) registerBindings() {
-	// Starter binding; will be replaced by domain services from internal/api.
-	mygo.Bind(Greeter{})
+	// Greeter stays temporarily until src/main.ts migrates to the React UI.
+	mygo.Bind(
+		Greeter{},
+		api.NewTagService(a.tags),
+	)
 }
 
 func (a *runtimeApp) configureLifecycle() {

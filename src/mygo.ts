@@ -4,11 +4,33 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface EntityTags {
+  own: Tag[];
+  inherited: Tag[];
+}
+
+export type EntityType = string;
+
 /** SystemInfo describes the machine the app runs on. */
 export interface SystemInfo {
   os: string;
   arch: string;
   goVersion: string;
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  createdAt: number;
+}
+
+export interface TagRefInfo {
+  id: number;
+  name: string;
+  createdAt: number;
+  siteCount: number;
+  pageCount: number;
+  refCount: number;
 }
 
 // ---- Services ----
@@ -22,6 +44,31 @@ export const Greeter = {
   greet: bind<[string], string>("Greeter.Greet", (name: string) => [name]),
   /** Info returns information about the system. */
   info: bind<[], SystemInfo>("Greeter.Info", () => []),
+} as const;
+
+/**
+ * TagService exposes tag dictionary management and entity tagging to the frontend
+ * via MyGo RPC bindings. It is a thin adapter with no business logic.
+ */
+export const TagService = {
+  /** Create validates and creates a new tag. */
+  create: bind<[string], Tag>("TagService.Create", (name: string) => [name]),
+  /** Delete removes a tag and all of its entity associations. */
+  delete: bind<[number], void>("TagService.Delete", (id: number) => [id]),
+  /** GetEntityTags returns an entity's own tags and inherited tags separately without deduplication. */
+  getEntityTags: bind<[EntityType, number], EntityTags>("TagService.GetEntityTags", (entityType: EntityType, entityID: number) => [entityType, entityID]),
+  /** List returns all tags sorted by name ascending along with direct reference counts. */
+  list: bind<[], TagRefInfo[]>("TagService.List", () => []),
+  /** Merge migrates all associations from sourceID into targetID and deletes sourceID. */
+  merge: bind<[number, number], Tag>("TagService.Merge", (sourceID: number, targetID: number) => [sourceID, targetID]),
+  /** PruneUnused deletes all tags with zero direct references and returns the count removed. */
+  pruneUnused: bind<[], number>("TagService.PruneUnused", () => []),
+  /** Rename updates an existing tag's name. Collisions are rejected with a merge hint. */
+  rename: bind<[number, string], Tag>("TagService.Rename", (id: number, newName: string) => [id, newName]),
+  /** SetEntityTags replaces an entity's direct tags using raw tag names, creating missing tags on demand. */
+  setEntityTags: bind<[EntityType, number, string[]], Tag[]>("TagService.SetEntityTags", (entityType: EntityType, entityID: number, names: string[]) => [entityType, entityID, names]),
+  /** Suggest returns up to limit tags matching query from the in-memory index. */
+  suggest: bind<[string, number], Tag[]>("TagService.Suggest", (query: string, limit: number) => [query, limit]),
 } as const;
 
 // ---- Events ----

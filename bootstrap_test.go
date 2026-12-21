@@ -34,6 +34,12 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if ver != 1 {
 		t.Fatalf("SchemaVersion = %d, want 1", ver)
 	}
+	if app.tags == nil {
+		t.Fatal("expected initialized tag service")
+	}
+	if got := app.tags.ListTags(); len(got) != 0 {
+		t.Fatalf("initial tag list len = %d, want 0", len(got))
+	}
 
 	// Shut down in reverse order and verify repeated Close is safe.
 	if err := app.Close(); err != nil {
@@ -61,6 +67,9 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	}
 	if !strings.Contains(logText, `msg="database ready"`) {
 		t.Fatalf("log missing database ready entry: %s", logText)
+	}
+	if !strings.Contains(logText, `msg="tag index ready"`) {
+		t.Fatalf("log missing tag index ready entry: %s", logText)
 	}
 	if !strings.Contains(logText, `msg="quickstash stopped"`) {
 		t.Fatalf("log missing shutdown entry: %s", logText)
