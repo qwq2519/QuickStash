@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
-	"time"
 
 	"github.com/egoist/mygo"
 
@@ -16,33 +15,6 @@ import (
 	"quickstash/internal/db"
 	"quickstash/internal/tag"
 )
-
-// Greeter is the starter MyGo binding kept temporarily until src/main.ts
-// migrates to the real React UI and internal/api services.
-type Greeter struct{}
-
-// Greet returns a greeting for name.
-func (Greeter) Greet(name string) string {
-	if name == "" {
-		name = "stranger"
-	}
-	return "Hello, " + name + "! This message comes from Go."
-}
-
-// SystemInfo describes the machine the app runs on.
-type SystemInfo struct {
-	OS        string `json:"os"`
-	Arch      string `json:"arch"`
-	GoVersion string `json:"goVersion"`
-}
-
-// Info returns information about the system.
-func (Greeter) Info() SystemInfo {
-	return SystemInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, GoVersion: runtime.Version()}
-}
-
-// Tick is the starter event kept temporarily alongside Greeter for src/main.ts.
-var Tick = mygo.NewEvent[time.Time]("tick")
 
 // runtimeApp owns initialized backend foundations and MyGo window lifecycle state.
 type runtimeApp struct {
@@ -156,9 +128,7 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 }
 
 func (a *runtimeApp) registerBindings() {
-	// Greeter stays temporarily until src/main.ts migrates to the React UI.
 	mygo.Bind(
-		Greeter{},
 		api.NewTagService(a.tags),
 	)
 }
@@ -190,22 +160,6 @@ func (a *runtimeApp) configureLifecycle() {
 				a.mainWin = nil
 			}
 		})
-
-		// Temporary starter ticker; canceled cleanly when the window closes or app shuts down.
-		go func() {
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-a.ctx.Done():
-					return
-				case t := <-ticker.C:
-					if Tick.Emit(win, t) != nil {
-						return
-					}
-				}
-			}
-		}()
 	})
 }
 
