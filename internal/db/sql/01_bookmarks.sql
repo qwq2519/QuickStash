@@ -10,8 +10,6 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     title       TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     favicon_key TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'active'
-                CHECK (status IN ('inbox', 'active', 'archived')),
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 ) STRICT;
@@ -21,8 +19,8 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bookmarks_site_domain
     ON bookmarks(domain) WHERE parent_id IS NULL;
 
-CREATE INDEX IF NOT EXISTS idx_bookmarks_parent_status
-    ON bookmarks(parent_id, status);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_parent
+    ON bookmarks(parent_id);
 
 CREATE INDEX IF NOT EXISTS idx_bookmarks_url
     ON bookmarks(url);

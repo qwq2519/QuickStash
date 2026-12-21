@@ -70,8 +70,8 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePage: %v", err)
 	}
-	if page1.Status != StatusActive || page1.IsSite() {
-		t.Fatalf("unexpected page1 metadata: %+v", page1)
+	if page1.IsSite() {
+		t.Fatalf("expected child page, got site root: %+v", page1)
 	}
 	if page1.Parent == nil || page1.Parent.Domain != "github.com" || page1.Parent.URL != "https://github.com" {
 		t.Fatalf("auto-created parent ref = %+v, want github.com", page1.Parent)
@@ -82,9 +82,8 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 
 	// Second page under same domain reuses the existing site root with zero tags.
 	page2, err := svc.CreatePage(ctx, CreatePageInput{
-		URL:    "github.com/golang/go/",
-		Title:  "Go Repo",
-		Status: StatusInbox,
+		URL:   "github.com/golang/go/",
+		Title: "Go Repo",
 	})
 	if err != nil {
 		t.Fatalf("CreatePage second: %v", err)
@@ -133,6 +132,35 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 	}
 	if len(reloaded.OwnTags) != 2 || len(reloaded.InheritedTags) != 2 {
 		t.Fatalf("reloaded tags = (own=%v, inherited=%v), want 2/2", reloaded.OwnTags, reloaded.InheritedTags)
+	}
+
+	// Explicit ParentID attaches a subdomain/external URL directly under an existing site root
+	// without auto-creating an extra site root for that subdomain.
+	subPage, err := svc.CreatePage(ctx, CreatePageInput{
+		ParentID: page1.ParentID,
+		URL:      "https://docs.github.com/en/get-started",
+		Title:    "GitHub Docs",
+	})
+	if err != nil {
+		t.Fatalf("CreatePage explicit ParentID: %v", err)
+	}
+	if subPage.ParentID != page1.ParentID || subPage.Domain != "docs.github.com" {
+		t.Fatalf("unexpected subPage: %+v", subPage)
+	}
+	if len(subPage.InheritedTags) != 2 {
+		t.Fatalf("expected subPage to inherit 2 tags from explicit parent site, got %v", subPage.InheritedTags)
+	}
+	sites, err := svc.ListSites(ctx, ListSitesInput{})
+	if err != nil || len(sites) != 1 {
+		t.Fatalf("expected still 1 site root (no extra docs.github.com site), got (%+v, %v)", sites, err)
+	}
+
+	// Reject explicit ParentID pointing to a missing ID or a child page.
+	if _, err := svc.CreatePage(ctx, CreatePageInput{ParentID: 9999, URL: "https://example.com/a"}); !errors.Is(err, ErrInvalidParent) {
+		t.Fatalf("missing ParentID err = %v, want ErrInvalidParent", err)
+	}
+	if _, err := svc.CreatePage(ctx, CreatePageInput{ParentID: page1.ID, URL: "https://example.com/b"}); !errors.Is(err, ErrInvalidParent) {
+		t.Fatalf("child ParentID err = %v, want ErrInvalidParent", err)
 	}
 }
 
@@ -231,9 +259,8 @@ func TestServiceDeleteProtectionAndAttachmentHook(t *testing.T) {
 		t.Fatalf("CreateSite: %v", err)
 	}
 	page, err := svc.CreatePage(ctx, CreatePageInput{
-		URL:    "https://docs.example.com/intro",
-		Status: StatusArchived, // even archived children block deleting the site root
-		Tags:   []string{"intro"},
+		URL:  "https://docs.example.com/intro",
+		Tags: []string{"intro"},
 	})
 	if err != nil {
 		t.Fatalf("CreatePage: %v", err)
@@ -280,7 +307,7 @@ func TestServiceDeleteProtectionAndAttachmentHook(t *testing.T) {
 	}
 }
 
-func TestServiceInspectURLListChildrenAndStatusCounts(t *testing.T) {
+func TestServiceInspectURLAndListChildren(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newTestService(t, ServiceOptions{})
 
@@ -291,18 +318,16 @@ func TestServiceInspectURLListChildrenAndStatusCounts(t *testing.T) {
 	}
 
 	p1, err := svc.CreatePage(ctx, CreatePageInput{
-		URL:    "https://www.go.dev/doc/?utm_source=x",
-		Title:  "Beta",
-		Status: StatusActive,
-		Tags:   []string{"lang"},
+		URL:   "https://www.go.dev/doc/?utm_source=x",
+		Title: "Beta",
+		Tags:  []string{"lang"},
 	})
 	if err != nil {
 		t.Fatalf("CreatePage p1: %v", err)
 	}
 	p2, err := svc.CreatePage(ctx, CreatePageInput{
-		URL:    "https://go.dev/blog",
-		Title:  "Alpha",
-		Status: StatusInbox,
+		URL:   "https://go.dev/blog",
+		Title: "Alpha",
 	})
 	if err != nil {
 		t.Fatalf("CreatePage p2: %v", err)
@@ -342,11 +367,5 @@ func TestServiceInspectURLListChildrenAndStatusCounts(t *testing.T) {
 	}
 	if len(listed.Items[1].OwnTags) != 1 || listed.Items[1].OwnTags[0].Name != "lang" {
 		t.Errorf("expected p1 ownTags=[lang], got %+v", listed.Items[1].OwnTags)
-	}
-
-	// GetStatusCounts includes site root (active) + p1 (active) + p2 (inbox).
-	counts, err := svc.GetStatusCounts(ctx)
-	if err != nil || counts != (StatusCounts{Inbox: 1, Active: 2, Archived: 0, Total: 3}) {
-		t.Fatalf("GetStatusCounts = (%+v, %v), want 1/2/0/3", counts, err)
 	}
 }

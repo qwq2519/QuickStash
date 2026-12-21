@@ -27,26 +27,9 @@ var (
 	// ErrInvalidURL indicates a URL is empty, malformed, or uses a disallowed scheme.
 	ErrInvalidURL = errors.New("invalid url")
 
-	// ErrInvalidStatus indicates a bookmark status is not one of inbox, active, or archived.
-	ErrInvalidStatus = errors.New("invalid bookmark status")
-
 	// ErrInvalidSort indicates an unsupported sort order was requested.
 	ErrInvalidSort = errors.New("invalid sort order")
 )
-
-// Status represents the triage lifecycle state of a bookmark.
-type Status string
-
-const (
-	StatusInbox    Status = "inbox"
-	StatusActive   Status = "active"
-	StatusArchived Status = "archived"
-)
-
-// Valid reports whether s is a supported status matching the SQLite CHECK constraint.
-func (s Status) Valid() bool {
-	return s == StatusInbox || s == StatusActive || s == StatusArchived
-}
 
 // SortOrder controls whitelisted ORDER BY clauses for bookmark listing and search queries.
 type SortOrder string
@@ -83,7 +66,6 @@ type Bookmark struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	FaviconKey  string `json:"faviconKey"`
-	Status      Status `json:"status"`
 	CreatedAt   int64  `json:"createdAt"`
 	UpdatedAt   int64  `json:"updatedAt"`
 }
@@ -127,14 +109,6 @@ type BookmarkDetail struct {
 	Parent          *BookmarkRef `json:"parent,omitempty"`
 	InheritedTags   []tag.Tag    `json:"inheritedTags"`
 	AttachmentCount int          `json:"attachmentCount"`
-}
-
-// StatusCounts summarizes bookmark counts per lifecycle status for top-bar filter badges.
-type StatusCounts struct {
-	Inbox    int `json:"inbox"`
-	Active   int `json:"active"`
-	Archived int `json:"archived"`
-	Total    int `json:"total"`
 }
 
 // FetchedMeta holds best-effort web metadata extracted from a URL.

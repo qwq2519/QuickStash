@@ -68,23 +68,23 @@ type CreateSiteInput struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	FaviconKey  string   `json:"faviconKey"`
-	Status      Status   `json:"status"`
 	Tags        []string `json:"tags"`
 }
 
 // CreatePageInput specifies fields for bookmarking a web page.
-// The owning site root is resolved or auto-created automatically from the normalized URL domain.
+// When ParentID is 0, the owning site root is resolved or auto-created from the normalized URL domain;
+// when ParentID > 0, the page is attached directly to that existing site root.
 type CreatePageInput struct {
+	ParentID    int64    `json:"parentId"`
 	URL         string   `json:"url"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	FaviconKey  string   `json:"faviconKey"`
-	Status      Status   `json:"status"`
 	Tags        []string `json:"tags"`
 }
 
 // UpdateBookmarkInput updates any bookmark (site root or child page).
-// Leave ParentID 0 or Status empty to keep existing values; set UpdateTags to true to replace direct tags.
+// Leave ParentID 0 to keep the existing parent; set UpdateTags to true to replace direct tags.
 type UpdateBookmarkInput struct {
 	ID          int64    `json:"id"`
 	ParentID    int64    `json:"parentId"`
@@ -92,7 +92,6 @@ type UpdateBookmarkInput struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	FaviconKey  string   `json:"faviconKey"`
-	Status      Status   `json:"status"`
 	UpdateTags  bool     `json:"updateTags"`
 	Tags        []string `json:"tags"`
 }
@@ -102,22 +101,20 @@ type DeleteOptions struct {
 	DeleteAttachments bool `json:"deleteAttachments"`
 }
 
-// ListSitesInput filters and orders site roots (parent_id IS NULL).
+// ListSitesInput orders site roots (parent_id IS NULL).
 type ListSitesInput struct {
-	Statuses []Status  `json:"statuses"`
-	SortBy   SortOrder `json:"sortBy"`
+	SortBy SortOrder `json:"sortBy"`
 }
 
-// ListChildrenInput filters, sorts, and paginates child pages belonging to a site root.
+// ListChildrenInput sorts and optionally paginates child pages belonging to a site root.
 type ListChildrenInput struct {
 	ParentID int64     `json:"parentId"`
-	Statuses []Status  `json:"statuses"`
 	SortBy   SortOrder `json:"sortBy"`
 	Limit    int       `json:"limit"`
 	Offset   int       `json:"offset"`
 }
 
-// BookmarkListResult returns a paginated slice of BookmarkSummary entries and total count.
+// BookmarkListResult returns a slice of BookmarkSummary entries and total count.
 type BookmarkListResult struct {
 	Items []BookmarkSummary `json:"items"`
 	Total int               `json:"total"`
@@ -162,10 +159,6 @@ func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (BookmarkD
 	if err != nil {
 		return BookmarkDetail{}, err
 	}
-	status, err := normalizeStatus(in.Status, StatusActive)
-	if err != nil {
-		return BookmarkDetail{}, err
-	}
 
 	now := s.now()
 	siteInput := Bookmark{
@@ -175,7 +168,6 @@ func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (BookmarkD
 		Title:       cmp.Or(strings.TrimSpace(in.Title), parsed.Domain),
 		Description: strings.TrimSpace(in.Description),
 		FaviconKey:  strings.TrimSpace(in.FaviconKey),
-		Status:      status,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
@@ -209,14 +201,13 @@ func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (BookmarkD
 	return s.buildDetail(created, nil, 0, 0)
 }
 
-// CreatePage normalizes the URL, resolves or auto-creates the owning site root by domain,
+// CreatePage normalizes the URL, resolves (or auto-creates) the owning site root,
 // inserts the child bookmark with optional direct tags in one transaction, and syncs memory on commit.
 func (s *Service) CreatePage(ctx context.Context, in CreatePageInput) (BookmarkDetail, error) {
-	parsed, err := NormalizeURL(in.URL)
-	if err != nil {
-		return BookmarkDetail{}, err
+	if in.ParentID < 0 {
+		return BookmarkDetail{}, fmt.Errorf("%w: %d", ErrInvalidID, in.ParentID)
 	}
-	status, err := normalizeStatus(in.Status, StatusActive)
+	parsed, err := NormalizeURL(in.URL)
 	if err != nil {
 		return BookmarkDetail{}, err
 	}
@@ -229,28 +220,32 @@ func (s *Service) CreatePage(ctx context.Context, in CreatePageInput) (BookmarkD
 		tagOnCommit func()
 	)
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var (
-			found bool
-			txErr error
-		)
-		site, found, txErr = s.repo.getSiteByDomain(ctx, tx, parsed.Domain)
-		if txErr != nil {
-			return txErr
-		}
-		if !found {
-			site, txErr = s.repo.create(ctx, tx, Bookmark{
-				ParentID:  0,
-				Domain:    parsed.Domain,
-				URL:       parsed.SiteURL,
-				Title:     parsed.Domain,
-				Status:    StatusActive,
-				CreatedAt: now,
-				UpdatedAt: now,
-			})
+		var txErr error
+		if in.ParentID > 0 {
+			site, txErr = s.resolveTargetSiteRootTx(ctx, tx, in.ParentID)
 			if txErr != nil {
 				return txErr
 			}
-			createdSite = true
+		} else {
+			var found bool
+			site, found, txErr = s.repo.getSiteByDomain(ctx, tx, parsed.Domain)
+			if txErr != nil {
+				return txErr
+			}
+			if !found {
+				site, txErr = s.repo.create(ctx, tx, Bookmark{
+					ParentID:  0,
+					Domain:    parsed.Domain,
+					URL:       parsed.SiteURL,
+					Title:     parsed.Domain,
+					CreatedAt: now,
+					UpdatedAt: now,
+				})
+				if txErr != nil {
+					return txErr
+				}
+				createdSite = true
+			}
 		}
 
 		createdPage, txErr = s.repo.create(ctx, tx, Bookmark{
@@ -260,7 +255,6 @@ func (s *Service) CreatePage(ctx context.Context, in CreatePageInput) (BookmarkD
 			Title:       strings.TrimSpace(in.Title),
 			Description: strings.TrimSpace(in.Description),
 			FaviconKey:  strings.TrimSpace(in.FaviconKey),
-			Status:      status,
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		})
@@ -344,9 +338,6 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 	if err != nil {
 		return BookmarkDetail{}, err
 	}
-	if in.Status != "" && !in.Status.Valid() {
-		return BookmarkDetail{}, fmt.Errorf("%w: %q", ErrInvalidStatus, in.Status)
-	}
 
 	var (
 		existing    Bookmark
@@ -364,10 +355,6 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 		if txErr != nil {
 			return txErr
 		}
-		targetStatus := existing.Status
-		if in.Status != "" {
-			targetStatus = in.Status
-		}
 
 		updated, txErr = s.repo.update(ctx, tx, Bookmark{
 			ID:          in.ID,
@@ -377,7 +364,6 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 			Title:       strings.TrimSpace(in.Title),
 			Description: strings.TrimSpace(in.Description),
 			FaviconKey:  strings.TrimSpace(in.FaviconKey),
-			Status:      targetStatus,
 			UpdatedAt:   s.now(),
 		})
 		if txErr != nil {
@@ -406,7 +392,7 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 }
 
 // Delete removes any bookmark along with its direct tags and optional attachments.
-// Bookmarks that still own child pages (of any status) are rejected with ErrHasChildren.
+// Bookmarks that still own child pages are rejected with ErrHasChildren.
 func (s *Service) Delete(ctx context.Context, id int64, opts DeleteOptions) error {
 	if err := validatePositiveID(id); err != nil {
 		return err
@@ -454,21 +440,16 @@ func (s *Service) Delete(ctx context.Context, id int64, opts DeleteOptions) erro
 	return nil
 }
 
-// --- Listing & Status Counts ---
+// --- Listing ---
 
-// ListSites returns all site roots matching Statuses, ordered by SortBy, with child
-// counts and direct tags hydrated.
+// ListSites returns all site roots ordered by SortBy with child counts and direct tags hydrated.
 func (s *Service) ListSites(ctx context.Context, in ListSitesInput) ([]BookmarkSummary, error) {
 	sortBy, err := normalizeSortOrder(in.SortBy)
 	if err != nil {
 		return nil, err
 	}
-	statuses, err := normalizeStatuses(in.Statuses)
-	if err != nil {
-		return nil, err
-	}
 
-	sites, err := s.repo.listSites(ctx, s.db.SQL(), statuses, sortBy)
+	sites, err := s.repo.listSites(ctx, s.db.SQL(), sortBy)
 	if err != nil {
 		return nil, err
 	}
@@ -494,8 +475,8 @@ func (s *Service) ListSites(ctx context.Context, in ListSitesInput) ([]BookmarkS
 	return out, nil
 }
 
-// ListChildren returns a compact, sorted, status-filtered, and paginated list of child
-// pages owned by ParentID.
+// ListChildren returns a compact, sorted, and optionally paginated list of child pages
+// owned by ParentID.
 func (s *Service) ListChildren(ctx context.Context, in ListChildrenInput) (BookmarkListResult, error) {
 	if err := validatePositiveID(in.ParentID); err != nil {
 		return BookmarkListResult{}, err
@@ -504,16 +485,12 @@ func (s *Service) ListChildren(ctx context.Context, in ListChildrenInput) (Bookm
 	if err != nil {
 		return BookmarkListResult{}, err
 	}
-	statuses, err := normalizeStatuses(in.Statuses)
-	if err != nil {
-		return BookmarkListResult{}, err
-	}
 
 	if _, err := s.repo.getByID(ctx, s.db.SQL(), in.ParentID); err != nil {
 		return BookmarkListResult{}, err
 	}
 
-	children, total, err := s.repo.listChildren(ctx, s.db.SQL(), in.ParentID, statuses, sortBy, in.Limit, in.Offset)
+	children, total, err := s.repo.listChildren(ctx, s.db.SQL(), in.ParentID, sortBy, in.Limit, in.Offset)
 	if err != nil {
 		return BookmarkListResult{}, err
 	}
@@ -532,11 +509,6 @@ func (s *Service) ListChildren(ctx context.Context, in ListChildrenInput) (Bookm
 	return BookmarkListResult{Items: items, Total: total}, nil
 }
 
-// GetStatusCounts returns bookmark counts grouped by status for filter dropdown badges.
-func (s *Service) GetStatusCounts(ctx context.Context) (StatusCounts, error) {
-	return s.repo.countByStatus(ctx, s.db.SQL())
-}
-
 // --- Internal Helpers ---
 
 // resolveUpdatedParentTx enforces the two-level site->page invariant: site roots cannot
@@ -551,17 +523,25 @@ func (s *Service) resolveUpdatedParentTx(ctx context.Context, tx *sql.Tx, existi
 	if requestedParentID == existing.ID {
 		return 0, fmt.Errorf("%w: bookmark cannot be its own parent", ErrInvalidParent)
 	}
-	target, err := s.repo.getByID(ctx, tx, requestedParentID)
+	target, err := s.resolveTargetSiteRootTx(ctx, tx, requestedParentID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return 0, fmt.Errorf("%w: parent id=%d not found", ErrInvalidParent, requestedParentID)
-		}
 		return 0, err
 	}
-	if !target.IsSite() {
-		return 0, fmt.Errorf("%w: parent id=%d must be a site root", ErrInvalidParent, requestedParentID)
-	}
 	return target.ID, nil
+}
+
+func (s *Service) resolveTargetSiteRootTx(ctx context.Context, tx *sql.Tx, targetID int64) (Bookmark, error) {
+	target, err := s.repo.getByID(ctx, tx, targetID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Bookmark{}, fmt.Errorf("%w: parent id=%d not found", ErrInvalidParent, targetID)
+		}
+		return Bookmark{}, err
+	}
+	if !target.IsSite() {
+		return Bookmark{}, fmt.Errorf("%w: parent id=%d must be a site root", ErrInvalidParent, targetID)
+	}
+	return target, nil
 }
 
 func (s *Service) buildDetail(item Bookmark, parent *BookmarkRef, childCount, attCount int) (BookmarkDetail, error) {
@@ -605,35 +585,6 @@ func validatePositiveID(id int64) error {
 		return fmt.Errorf("%w: %d", ErrInvalidID, id)
 	}
 	return nil
-}
-
-func normalizeStatus(raw, fallback Status) (Status, error) {
-	if raw == "" {
-		return fallback, nil
-	}
-	if !raw.Valid() {
-		return "", fmt.Errorf("%w: %q", ErrInvalidStatus, raw)
-	}
-	return raw, nil
-}
-
-func normalizeStatuses(raw []Status) ([]Status, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	seen := make(map[Status]struct{}, len(raw))
-	out := make([]Status, 0, len(raw))
-	for _, st := range raw {
-		if !st.Valid() {
-			return nil, fmt.Errorf("%w: %q", ErrInvalidStatus, st)
-		}
-		if _, dup := seen[st]; dup {
-			continue
-		}
-		seen[st] = struct{}{}
-		out = append(out, st)
-	}
-	return out, nil
 }
 
 func normalizeSortOrder(raw SortOrder) (SortOrder, error) {

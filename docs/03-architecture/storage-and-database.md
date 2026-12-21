@@ -49,7 +49,7 @@ QuickStashData/               # 可整体拷贝迁移的便携主目录
 ## 3. 按业务拆分的 SQLite 表结构（单一事实来源）
 
 设计原则：
-- **按业务域拆表、书签域内统一自引用**：书签（`bookmarks`，用 `parent_id IS NULL` 表示网站根、非空指向所属网站）、纯文件附件（`attachments`，直接关联 `bookmark_id` 无多态 `owner_type`）、外部媒体目录与文件（`library_roots` / `folders` / `media_files`）各司其职，既避免媒体大表混入书签，又让网站与网页在标签、附件、全文检索与状态管理上完全平级；
+- **按业务域拆表、书签域内统一自引用**：书签（`bookmarks`，用 `parent_id IS NULL` 表示网站根、非空指向所属网站）、纯文件附件（`attachments`，直接关联 `bookmark_id` 无多态 `owner_type`）、外部媒体目录与文件（`library_roots` / `folders` / `media_files`）各司其职，既避免媒体大表混入书签，又让网站与网页在标签、附件与全文检索上完全平级；
 - **无外键 + `STRICT` 严格模式**：所有普通表末尾开启 `STRICT`（与 MySQL 类似拦截非法数据类型），不声明 `REFERENCES` 外键，所有删除联动由 Go 事务显式执行；
 - **纯整型自增主键**：不预留 `uuid`，保持索引紧凑；未来若需多端合并，单独提供离线合并工具按域名、归一化 URL 或轻指纹匹配；
 - **高频列平铺 + 多元元信息进 JSON**：媒体高频查询字段（宽高、时长、大小、指纹）保留独立列，图片/视频丰富的扩展元信息（如拍摄 EXIF、AI 绘图参数、主色调、视频编码详情、来源信息等）统一存入 `media_files.meta_json`；
@@ -69,8 +69,6 @@ CREATE TABLE bookmarks (
     title       TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     favicon_key TEXT NOT NULL DEFAULT '',    -- icons/ 下的图标文件名
-    status      TEXT NOT NULL DEFAULT 'active'
-                CHECK (status IN ('inbox', 'active', 'archived')),
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 ) STRICT;
@@ -78,7 +76,7 @@ CREATE TABLE bookmarks (
 -- 仅对网站根强制域名大小写不敏感唯一；同域名下允许存在多条子网页
 CREATE UNIQUE INDEX idx_bookmarks_site_domain
     ON bookmarks(domain) WHERE parent_id IS NULL;
-CREATE INDEX idx_bookmarks_parent_status ON bookmarks(parent_id, status);
+CREATE INDEX idx_bookmarks_parent ON bookmarks(parent_id);
 CREATE INDEX idx_bookmarks_url ON bookmarks(url);
 
 -- 2. 纯文件附件（仅挂载在书签下，不带独立标签；删除宿主时可选连带删除，支持全局孤儿扫描）

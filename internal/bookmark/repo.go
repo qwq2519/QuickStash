@@ -10,7 +10,7 @@ import (
 // maxSQLBindBatch keeps dynamic IN (?) queries safely under SQLite's bind parameter ceiling.
 const maxSQLBindBatch = 500
 
-const bookmarkSelectCols = `id, COALESCE(parent_id, 0), domain, url, title, description, favicon_key, status, created_at, updated_at`
+const bookmarkSelectCols = `id, COALESCE(parent_id, 0), domain, url, title, description, favicon_key, created_at, updated_at`
 
 type repo struct {
 	db *db.DB
@@ -24,8 +24,8 @@ func newRepo(database *db.DB) *repo {
 
 func (r *repo) create(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, error) {
 	const stmt = `
-		INSERT INTO bookmarks (parent_id, domain, url, title, description, favicon_key, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+		INSERT INTO bookmarks (parent_id, domain, url, title, description, favicon_key, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?);`
 
 	res, err := exec.ExecContext(ctx, stmt,
 		nullableParentID(b.ParentID),
@@ -34,7 +34,6 @@ func (r *repo) create(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 		b.Title,
 		b.Description,
 		b.FaviconKey,
-		string(b.Status),
 		b.CreatedAt,
 		b.UpdatedAt,
 	)
@@ -55,7 +54,7 @@ func (r *repo) create(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, error) {
 	const stmt = `
 		UPDATE bookmarks
-		SET parent_id = ?, domain = ?, url = ?, title = ?, description = ?, favicon_key = ?, status = ?, updated_at = ?
+		SET parent_id = ?, domain = ?, url = ?, title = ?, description = ?, favicon_key = ?, updated_at = ?
 		WHERE id = ?;`
 
 	res, err := exec.ExecContext(ctx, stmt,
@@ -65,7 +64,6 @@ func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 		b.Title,
 		b.Description,
 		b.FaviconKey,
-		string(b.Status),
 		b.UpdatedAt,
 		b.ID,
 	)
@@ -153,64 +151,53 @@ func (r *repo) findByURL(ctx context.Context, q db.DBTX, normalizedURL string) (
 	return items, nil
 }
 
-func (r *repo) listSites(ctx context.Context, q db.DBTX, statuses []Status, sortBy SortOrder) ([]Bookmark, error) {
-	where := `WHERE parent_id IS NULL`
-	var args []any
-	if len(statuses) > 0 {
-		where += fmt.Sprintf(` AND status IN (%s)`, db.Placeholders(len(statuses)))
-		for _, st := range statuses {
-			args = append(args, string(st))
-		}
-	}
-	query := fmt.Sprintf(`SELECT %s FROM bookmarks %s ORDER BY %s;`, bookmarkSelectCols, where, bookmarkOrderClause(sortBy))
-	sites, err := db.QueryAll(ctx, q, query, scanBookmark, args...)
+func (r *repo) listSites(ctx context.Context, q db.DBTX, sortBy SortOrder) ([]Bookmark, error) {
+	query := fmt.Sprintf(
+		`SELECT %s FROM bookmarks WHERE parent_id IS NULL ORDER BY %s;`,
+		bookmarkSelectCols,
+		bookmarkOrderClause(sortBy),
+	)
+	sites, err := db.QueryAll(ctx, q, query, scanBookmark)
 	if err != nil {
 		return nil, fmt.Errorf("list sites: %w", err)
 	}
 	return sites, nil
 }
 
-// listChildren returns a sorted, optionally status-filtered and paginated slice of
-// child bookmarks owned by parentID along with the total matching count before pagination.
+// listChildren returns a sorted, optionally paginated slice of child bookmarks owned by
+// parentID along with the total matching count before pagination.
 func (r *repo) listChildren(
 	ctx context.Context,
 	q db.DBTX,
 	parentID int64,
-	statuses []Status,
 	sortBy SortOrder,
 	limit, offset int,
 ) ([]Bookmark, int, error) {
-	where := `WHERE parent_id = ?`
-	args := []any{parentID}
-	if len(statuses) > 0 {
-		where += fmt.Sprintf(` AND status IN (%s)`, db.Placeholders(len(statuses)))
-		for _, st := range statuses {
-			args = append(args, string(st))
-		}
-	}
-
-	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM bookmarks %s;`, where)
-	total, _, err := db.QueryOne(ctx, q, countQuery, scanInt, args...)
+	total, err := r.countChildren(ctx, q, parentID)
 	if err != nil {
-		return nil, 0, fmt.Errorf("count children for bookmark id=%d: %w", parentID, err)
+		return nil, 0, err
 	}
 	if total == 0 {
 		return []Bookmark{}, 0, nil
 	}
 
-	query := fmt.Sprintf(`SELECT %s FROM bookmarks %s ORDER BY %s`, bookmarkSelectCols, where, childOrderClause(sortBy))
-	queryArgs := append([]any(nil), args...)
+	query := fmt.Sprintf(
+		`SELECT %s FROM bookmarks WHERE parent_id = ? ORDER BY %s`,
+		bookmarkSelectCols,
+		childOrderClause(sortBy),
+	)
+	args := []any{parentID}
 	if limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
-		queryArgs = append(queryArgs, limit, max(offset, 0))
+		args = append(args, limit, max(offset, 0))
 	} else if offset > 0 {
 		// SQLite requires LIMIT -1 when OFFSET is specified without an upper bound.
 		query += ` LIMIT -1 OFFSET ?`
-		queryArgs = append(queryArgs, offset)
+		args = append(args, offset)
 	}
 	query += `;`
 
-	items, err := db.QueryAll(ctx, q, query, scanBookmark, queryArgs...)
+	items, err := db.QueryAll(ctx, q, query, scanBookmark, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list children for bookmark id=%d: %w", parentID, err)
 	}
@@ -256,26 +243,6 @@ func (r *repo) countChildrenByParentIDs(ctx context.Context, q db.DBTX, parentID
 		for _, pair := range rows {
 			out[pair.id] = pair.count
 		}
-	}
-	return out, nil
-}
-
-func (r *repo) countByStatus(ctx context.Context, q db.DBTX) (StatusCounts, error) {
-	rows, err := db.QueryAll(ctx, q, `SELECT status, COUNT(*) FROM bookmarks GROUP BY status;`, scanStatusCount)
-	if err != nil {
-		return StatusCounts{}, fmt.Errorf("count bookmarks by status: %w", err)
-	}
-	var out StatusCounts
-	for _, row := range rows {
-		switch row.status {
-		case StatusInbox:
-			out.Inbox = row.count
-		case StatusActive:
-			out.Active = row.count
-		case StatusArchived:
-			out.Archived = row.count
-		}
-		out.Total += row.count
 	}
 	return out, nil
 }
@@ -331,16 +298,8 @@ type idCount struct {
 	count int
 }
 
-type statusCount struct {
-	status Status
-	count  int
-}
-
 func scanBookmark(s db.RowScanner) (Bookmark, error) {
-	var (
-		item      Bookmark
-		rawStatus string
-	)
+	var item Bookmark
 	err := s.Scan(
 		&item.ID,
 		&item.ParentID,
@@ -349,11 +308,9 @@ func scanBookmark(s db.RowScanner) (Bookmark, error) {
 		&item.Title,
 		&item.Description,
 		&item.FaviconKey,
-		&rawStatus,
 		&item.CreatedAt,
 		&item.UpdatedAt,
 	)
-	item.Status = Status(rawStatus)
 	return item, err
 }
 
@@ -366,15 +323,5 @@ func scanInt(s db.RowScanner) (int, error) {
 func scanIDCount(s db.RowScanner) (idCount, error) {
 	var c idCount
 	err := s.Scan(&c.id, &c.count)
-	return c, err
-}
-
-func scanStatusCount(s db.RowScanner) (statusCount, error) {
-	var (
-		c         statusCount
-		rawStatus string
-	)
-	err := s.Scan(&rawStatus, &c.count)
-	c.status = Status(rawStatus)
 	return c, err
 }
