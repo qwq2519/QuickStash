@@ -40,9 +40,6 @@ var defaultIconFallbackURLs = []string{
 	"https://www.google.com/s2/favicons?domain=%s&sz=64",
 }
 
-// ErrFaviconNotFound indicates RefreshFavicon could not retrieve a valid icon for the bookmark.
-var ErrFaviconNotFound = errors.New("favicon not found")
-
 // FetcherOptions configures the built-in lightweight HTML metadata and favicon fetcher.
 type FetcherOptions struct {
 	// IconsDir is QuickStashData/icons/. Leaving it empty skips saving favicons to disk.
@@ -116,90 +113,92 @@ func NewHTMLFetcher(opts FetcherOptions) *HTMLFetcher {
 	}
 }
 
-// Fetch extracts title, description (with optional extra <head> metadata appended),
-// and favicon for parsed. Network or parse failures populate FetchError instead of
-// returning a hard error so saving is never blocked.
-func (f *HTMLFetcher) Fetch(ctx context.Context, parsed ParsedURL) (FetchedMeta, error) {
-	meta := FetchedMeta{
+// FetchPageMeta extracts title and rich description from the page's HTML <head>
+// without downloading favicons or writing to disk. Network or parse failures populate
+// FetchError instead of returning a hard error so saving is never blocked.
+func (f *HTMLFetcher) FetchPageMeta(ctx context.Context, parsed ParsedURL) (PageMeta, error) {
+	meta := PageMeta{
 		NormalizedURL: parsed.NormalizedURL,
 		Domain:        parsed.Domain,
 		SiteURL:       parsed.SiteURL,
 	}
 
-	pageMeta, finalURL, fetchErr := f.fetchPageHead(ctx, parsed.NormalizedURL)
+	pageMeta, _, fetchErr := f.fetchPageHead(ctx, parsed.NormalizedURL)
 	if fetchErr != nil {
 		meta.FetchError = fetchErr.Error()
-	} else {
-		meta.Title = truncateRunes(collapseSpaces(cmp.Or(pageMeta.title, pageMeta.ogTitle, pageMeta.twitterTitle)), maxTitleRunes)
-		meta.Description = composeDescription(meta.Title, pageMeta)
+		return meta, nil
 	}
 
-	if f.iconsDir != "" {
-		baseURL := finalURL
-		if baseURL == nil {
-			baseURL, _ = url.Parse(parsed.NormalizedURL)
-		}
-		if key := f.fetchAndSaveFavicon(ctx, parsed.Domain, baseURL, pageMeta.iconLinks); key != "" {
-			meta.FaviconKey = key
-		}
-	}
-
+	meta.Title = truncateRunes(collapseSpaces(cmp.Or(pageMeta.title, pageMeta.ogTitle, pageMeta.twitterTitle)), maxTitleRunes)
+	meta.Description = composeDescription(meta.Title, pageMeta)
 	return meta, nil
+}
+
+// FetchFavicon resolves and atomically saves a site/page favicon under IconsDir using
+// three-tier fallback (page <link> -> /favicon.ico -> public-domain external services).
+// Failures populate FetchError instead of returning a hard error.
+func (f *HTMLFetcher) FetchFavicon(ctx context.Context, parsed ParsedURL) (FaviconResult, error) {
+	res := FaviconResult{
+		NormalizedURL: parsed.NormalizedURL,
+		Domain:        parsed.Domain,
+	}
+	if f.iconsDir == "" {
+		res.FetchError = "icons directory is not configured"
+		return res, nil
+	}
+
+	pageMeta, finalURL, headErr := f.fetchPageHead(ctx, parsed.NormalizedURL)
+	baseURL := finalURL
+	if baseURL == nil {
+		baseURL, _ = url.Parse(parsed.NormalizedURL)
+	}
+
+	if key := f.fetchAndSaveFavicon(ctx, parsed.Domain, baseURL, pageMeta.iconLinks); key != "" {
+		res.FaviconKey = key
+		return res, nil
+	}
+
+	if headErr != nil {
+		res.FetchError = headErr.Error()
+	} else {
+		res.FetchError = "favicon not found"
+	}
+	return res, nil
 }
 
 // --- Service Entry Points ---
 
-// FetchMeta validates rawURL and performs best-effort metadata and favicon extraction.
-func (s *Service) FetchMeta(ctx context.Context, rawURL string) (FetchedMeta, error) {
+// FetchPageMeta validates rawURL and performs best-effort HTML <head> title/description extraction.
+func (s *Service) FetchPageMeta(ctx context.Context, rawURL string) (PageMeta, error) {
 	parsed, err := NormalizeURL(rawURL)
 	if err != nil {
-		return FetchedMeta{}, err
+		return PageMeta{}, err
 	}
 	if s.fetcher == nil {
-		return FetchedMeta{
+		return PageMeta{
 			NormalizedURL: parsed.NormalizedURL,
 			Domain:        parsed.Domain,
 			SiteURL:       parsed.SiteURL,
 			FetchError:    "metadata fetcher is not configured",
 		}, nil
 	}
-	return s.fetcher.Fetch(ctx, parsed)
+	return s.fetcher.FetchPageMeta(ctx, parsed)
 }
 
-// RefreshFavicon re-fetches the favicon for an existing bookmark and persists the
-// updated favicon_key without overwriting other fields.
-func (s *Service) RefreshFavicon(ctx context.Context, id int64) (BookmarkDetail, error) {
-	if err := validatePositiveID(id); err != nil {
-		return BookmarkDetail{}, err
+// FetchFavicon validates rawURL and independently downloads and saves its favicon under icons/.
+func (s *Service) FetchFavicon(ctx context.Context, rawURL string) (FaviconResult, error) {
+	parsed, err := NormalizeURL(rawURL)
+	if err != nil {
+		return FaviconResult{}, err
 	}
 	if s.fetcher == nil {
-		return BookmarkDetail{}, errors.New("metadata fetcher is not configured")
+		return FaviconResult{
+			NormalizedURL: parsed.NormalizedURL,
+			Domain:        parsed.Domain,
+			FetchError:    "metadata fetcher is not configured",
+		}, nil
 	}
-
-	item, err := s.repo.getByID(ctx, s.db.SQL(), id)
-	if err != nil {
-		return BookmarkDetail{}, err
-	}
-	parsed, err := NormalizeURL(item.URL)
-	if err != nil {
-		return BookmarkDetail{}, err
-	}
-
-	meta, err := s.fetcher.Fetch(ctx, parsed)
-	if err != nil {
-		return BookmarkDetail{}, err
-	}
-	if meta.FaviconKey == "" {
-		if meta.FetchError != "" {
-			return BookmarkDetail{}, fmt.Errorf("%w: %s", ErrFaviconNotFound, meta.FetchError)
-		}
-		return BookmarkDetail{}, ErrFaviconNotFound
-	}
-
-	if _, err := s.repo.updateFavicon(ctx, s.db.SQL(), id, meta.FaviconKey, s.now()); err != nil {
-		return BookmarkDetail{}, err
-	}
-	return s.Get(ctx, id)
+	return s.fetcher.FetchFavicon(ctx, parsed)
 }
 
 // --- HTML Head Fetching & Streaming Parse ---

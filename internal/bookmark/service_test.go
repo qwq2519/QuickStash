@@ -57,18 +57,18 @@ func newTestService(t *testing.T, opts ServiceOptions) (*Service, *tag.Service, 
 	return svc, tagSvc, database
 }
 
-func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
+func TestServiceCreateBookmarkAutoSiteAndExplicitParent(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
 
-	// First page for www.github.com auto-creates the "github.com" site root and registers both.
-	page1, err := svc.CreatePage(ctx, CreatePageInput{
+	// 1. Subpage URL with ParentID == 0 auto-creates the "github.com" site root and registers both.
+	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://www.github.com/egoist/mygo?utm_source=test",
 		Title: "MyGo",
 		Tags:  []string{"dev::go", "desktop"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage: %v", err)
+		t.Fatalf("CreateBookmark page1: %v", err)
 	}
 	if page1.IsSite() {
 		t.Fatalf("expected child page, got site root: %+v", page1)
@@ -80,13 +80,18 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 		t.Fatalf("page1 tags = (own=%v, inherited=%v), want 2/0", page1.OwnTags, page1.InheritedTags)
 	}
 
-	// Second page under same domain reuses the existing site root with zero tags.
-	page2, err := svc.CreatePage(ctx, CreatePageInput{
+	// 2. Bare root URL for an existing site domain returns ErrSiteAlreadyExists.
+	if _, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://github.com/"}); !errors.Is(err, ErrSiteAlreadyExists) {
+		t.Fatalf("duplicate root URL err = %v, want ErrSiteAlreadyExists", err)
+	}
+
+	// 3. Second subpage under same domain reuses the existing site root with zero tags.
+	page2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "github.com/golang/go/",
 		Title: "Go Repo",
 	})
 	if err != nil {
-		t.Fatalf("CreatePage second: %v", err)
+		t.Fatalf("CreateBookmark page2: %v", err)
 	}
 	if page2.ParentID != page1.ParentID {
 		t.Fatalf("expected second page to reuse site %d, got %d", page1.ParentID, page2.ParentID)
@@ -95,7 +100,7 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 		t.Fatalf("expected non-nil empty ownTags, got %#v", page2.OwnTags)
 	}
 
-	// Untagged auto-created site root and untagged page2 must appear in NOT-only tag filters.
+	// 4. Untagged auto-created site root and untagged page2 must appear in NOT-only tag filters.
 	var desktopID int64
 	for _, info := range tagSvc.ListTags() {
 		if info.Name == "desktop" {
@@ -110,7 +115,7 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 		t.Fatalf("NOT-only MatchBookmarks = %v, want [%d %d]", matched.IDs, page1.ParentID, page2.ID)
 	}
 
-	// Adding tags to the site root immediately surfaces as inherited tags on its child pages.
+	// 5. Adding tags to the site root immediately surfaces as inherited tags on its child pages.
 	updatedSite, err := svc.Update(ctx, UpdateBookmarkInput{
 		ID:         page1.ParentID,
 		URL:        "https://github.com",
@@ -134,17 +139,16 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 		t.Fatalf("reloaded tags = (own=%v, inherited=%v), want 2/2", reloaded.OwnTags, reloaded.InheritedTags)
 	}
 
-	// Explicit ParentID attaches a subdomain/external URL directly under an existing site root
-	// without auto-creating an extra site root for that subdomain.
-	subPage, err := svc.CreatePage(ctx, CreatePageInput{
+	// 6. Explicit ParentID > 0 attaches even a subdomain root URL directly under the chosen site root.
+	subPage, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		ParentID: page1.ParentID,
-		URL:      "https://docs.github.com/en/get-started",
+		URL:      "https://docs.github.com/",
 		Title:    "GitHub Docs",
 	})
 	if err != nil {
-		t.Fatalf("CreatePage explicit ParentID: %v", err)
+		t.Fatalf("CreateBookmark explicit ParentID: %v", err)
 	}
-	if subPage.ParentID != page1.ParentID || subPage.Domain != "docs.github.com" {
+	if subPage.IsSite() || subPage.ParentID != page1.ParentID || subPage.Domain != "docs.github.com" {
 		t.Fatalf("unexpected subPage: %+v", subPage)
 	}
 	if len(subPage.InheritedTags) != 2 {
@@ -155,11 +159,23 @@ func TestServiceCreatePageAutoCreatesSiteAndSyncsTagIndex(t *testing.T) {
 		t.Fatalf("expected still 1 site root (no extra docs.github.com site), got (%+v, %v)", sites, err)
 	}
 
+	// 7. Bare root URL with ParentID == 0 for a new domain creates a standalone site root.
+	standaloneSite, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
+		URL:  "https://excalidraw.com/",
+		Tags: []string{"drawing"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBookmark standalone root: %v", err)
+	}
+	if !standaloneSite.IsSite() || standaloneSite.Title != "excalidraw.com" || standaloneSite.Parent != nil {
+		t.Fatalf("unexpected standalone site root: %+v", standaloneSite)
+	}
+
 	// Reject explicit ParentID pointing to a missing ID or a child page.
-	if _, err := svc.CreatePage(ctx, CreatePageInput{ParentID: 9999, URL: "https://example.com/a"}); !errors.Is(err, ErrInvalidParent) {
+	if _, err := svc.CreateBookmark(ctx, CreateBookmarkInput{ParentID: 9999, URL: "https://example.com/a"}); !errors.Is(err, ErrInvalidParent) {
 		t.Fatalf("missing ParentID err = %v, want ErrInvalidParent", err)
 	}
-	if _, err := svc.CreatePage(ctx, CreatePageInput{ParentID: page1.ID, URL: "https://example.com/b"}); !errors.Is(err, ErrInvalidParent) {
+	if _, err := svc.CreateBookmark(ctx, CreateBookmarkInput{ParentID: page1.ID, URL: "https://example.com/b"}); !errors.Is(err, ErrInvalidParent) {
 		t.Fatalf("child ParentID err = %v, want ErrInvalidParent", err)
 	}
 }
@@ -168,13 +184,13 @@ func TestServiceTransactionRollbackDoesNotPolluteTagIndex(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
 
-	// Invalid tag name aborts CreatePage after auto-creating both site root and child page.
-	_, err := svc.CreatePage(ctx, CreatePageInput{
+	// Invalid tag name aborts CreateBookmark after auto-creating both site root and child page.
+	_, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:  "https://rollback.example.com/article",
 		Tags: []string{"valid_tag", "bad#tag"},
 	})
 	if !errors.Is(err, tag.ErrInvalidName) {
-		t.Fatalf("CreatePage invalid tag err = %v, want tag.ErrInvalidName", err)
+		t.Fatalf("CreateBookmark invalid tag err = %v, want tag.ErrInvalidName", err)
 	}
 
 	sites, err := svc.ListSites(ctx, ListSitesInput{})
@@ -193,22 +209,22 @@ func TestServiceUpdateParentMigrationAndHierarchyGuards(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
 
-	siteA, err := svc.CreateSite(ctx, CreateSiteInput{URL: "https://site-a.dev", Tags: []string{"from_a"}})
+	siteA, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-a.dev", Tags: []string{"from_a"}})
 	if err != nil {
-		t.Fatalf("CreateSite A: %v", err)
+		t.Fatalf("create siteA: %v", err)
 	}
-	siteB, err := svc.CreateSite(ctx, CreateSiteInput{URL: "https://site-b.dev", Tags: []string{"from_b"}})
+	siteB, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-b.dev", Tags: []string{"from_b"}})
 	if err != nil {
-		t.Fatalf("CreateSite B: %v", err)
+		t.Fatalf("create siteB: %v", err)
 	}
 
-	page1, err := svc.CreatePage(ctx, CreatePageInput{URL: "https://site-a.dev/p1", Title: "P1"})
+	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-a.dev/p1", Title: "P1"})
 	if err != nil {
-		t.Fatalf("CreatePage p1: %v", err)
+		t.Fatalf("create page1: %v", err)
 	}
-	page2, err := svc.CreatePage(ctx, CreatePageInput{URL: "https://site-a.dev/p2", Title: "P2"})
+	page2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-a.dev/p2", Title: "P2"})
 	if err != nil {
-		t.Fatalf("CreatePage p2: %v", err)
+		t.Fatalf("create page2: %v", err)
 	}
 
 	// Reject invalid hierarchy edits: site root cannot get a parent, child cannot nest under another child.
@@ -254,16 +270,16 @@ func TestServiceDeleteProtectionAndAttachmentHook(t *testing.T) {
 	att := &stubAttachmentHook{counts: map[int64]int{}}
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{Attachments: att})
 
-	site, err := svc.CreateSite(ctx, CreateSiteInput{URL: "https://docs.example.com", Tags: []string{"docs"}})
+	site, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://docs.example.com", Tags: []string{"docs"}})
 	if err != nil {
-		t.Fatalf("CreateSite: %v", err)
+		t.Fatalf("create site: %v", err)
 	}
-	page, err := svc.CreatePage(ctx, CreatePageInput{
+	page, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:  "https://docs.example.com/intro",
 		Tags: []string{"intro"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage: %v", err)
+		t.Fatalf("create page: %v", err)
 	}
 
 	att.counts[site.ID] = 2
@@ -317,37 +333,45 @@ func TestServiceInspectURLAndListChildren(t *testing.T) {
 		return tick
 	}
 
-	p1, err := svc.CreatePage(ctx, CreatePageInput{
+	p1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://www.go.dev/doc/?utm_source=x",
 		Title: "Beta",
 		Tags:  []string{"lang"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage p1: %v", err)
+		t.Fatalf("CreateBookmark p1: %v", err)
 	}
-	p2, err := svc.CreatePage(ctx, CreatePageInput{
+	p2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://go.dev/blog",
 		Title: "Alpha",
 	})
 	if err != nil {
-		t.Fatalf("CreatePage p2: %v", err)
+		t.Fatalf("CreateBookmark p2: %v", err)
 	}
 
-	// InspectURL returns normalized preview, site preview, and duplicate matches.
+	// InspectURL returns normalized preview, isRootUrl flag, site preview, and duplicate matches.
 	dup, err := svc.InspectURL(ctx, "https://www.go.dev/doc")
 	if err != nil {
 		t.Fatalf("InspectURL dup: %v", err)
 	}
-	if !dup.HasDuplicate || dup.SiteURL != "https://go.dev" || dup.ExistingSite == nil ||
+	if !dup.HasDuplicate || dup.IsRootURL || dup.SiteURL != "https://go.dev" || dup.ExistingSite == nil ||
 		len(dup.ExistingBookmarks) != 1 || dup.ExistingBookmarks[0].ID != p1.ID {
 		t.Fatalf("unexpected InspectURL dup: %+v", dup)
+	}
+
+	rootInspect, err := svc.InspectURL(ctx, "https://go.dev/")
+	if err != nil {
+		t.Fatalf("InspectURL root: %v", err)
+	}
+	if !rootInspect.IsRootURL || rootInspect.ExistingSite == nil {
+		t.Fatalf("unexpected InspectURL root: %+v", rootInspect)
 	}
 
 	nonDup, err := svc.InspectURL(ctx, "go.dev/new")
 	if err != nil {
 		t.Fatalf("InspectURL nonDup: %v", err)
 	}
-	if nonDup.HasDuplicate || nonDup.ExistingBookmarks == nil || len(nonDup.ExistingBookmarks) != 0 || nonDup.ExistingSite == nil {
+	if nonDup.HasDuplicate || nonDup.IsRootURL || nonDup.ExistingBookmarks == nil || len(nonDup.ExistingBookmarks) != 0 || nonDup.ExistingSite == nil {
 		t.Fatalf("unexpected InspectURL nonDup: %+v", nonDup)
 	}
 	if _, err := svc.InspectURL(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {

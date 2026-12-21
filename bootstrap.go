@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"quickstash/internal/api"
+	"quickstash/internal/bookmark"
 	"quickstash/internal/config"
 	"quickstash/internal/db"
 	"quickstash/internal/tag"
@@ -21,11 +22,12 @@ type runtimeApp struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	paths  config.Paths
-	cfg    config.Config
-	logger *config.Logger
-	db     *db.DB
-	tags   *tag.Service
+	paths     config.Paths
+	cfg       config.Config
+	logger    *config.Logger
+	db        *db.DB
+	tags      *tag.Service
+	bookmarks *bookmark.Service
 
 	mainWin *mygo.Window
 }
@@ -126,6 +128,19 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	app.tags = tagSvc
 	slog.Info("tag index ready", "tag_count", len(tagSvc.ListTags()))
 
+	fetcher := bookmark.NewHTMLFetcher(bookmark.FetcherOptions{
+		IconsDir: paths.IconsDir,
+	})
+	bookmarkSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
+		Fetcher: fetcher,
+	})
+	if err != nil {
+		slog.Error("failed to initialize bookmark service", "err", err)
+		return nil, fmt.Errorf("init bookmark service: %w", err)
+	}
+	app.bookmarks = bookmarkSvc
+	slog.Info("bookmark service ready")
+
 	ready = true
 	return app, nil
 }
@@ -133,6 +148,7 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 func (a *runtimeApp) registerBindings() {
 	mygo.Bind(
 		api.NewTagService(a.tags),
+		api.NewBookmarkService(a.bookmarks),
 	)
 }
 

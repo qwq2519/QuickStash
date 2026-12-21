@@ -51,30 +51,24 @@ func NewService(database *db.DB, tags TagStore, opts ServiceOptions) (*Service, 
 
 // --- Operation Inputs & Specific Results ---
 
-// URLInspectResult previews how a raw URL normalizes, which site root it maps to,
-// and whether matching bookmarks already exist in the database.
+// URLInspectResult previews how a raw URL normalizes, whether it represents a bare
+// site root, which site root it maps to, and whether matching bookmarks already exist.
 type URLInspectResult struct {
 	NormalizedURL     string     `json:"normalizedUrl"`
 	Domain            string     `json:"domain"`
 	SiteURL           string     `json:"siteUrl"`
+	IsRootURL         bool       `json:"isRootUrl"`
 	HasDuplicate      bool       `json:"hasDuplicate"`
 	ExistingSite      *Bookmark  `json:"existingSite,omitempty"`
 	ExistingBookmarks []Bookmark `json:"existingBookmarks"`
 }
 
-// CreateSiteInput specifies fields for manually creating a site root (parent_id IS NULL).
-type CreateSiteInput struct {
-	URL         string   `json:"url"`
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	FaviconKey  string   `json:"faviconKey"`
-	Tags        []string `json:"tags"`
-}
-
-// CreatePageInput specifies fields for bookmarking a web page.
-// When ParentID is 0, the owning site root is resolved or auto-created from the normalized URL domain;
-// when ParentID > 0, the page is attached directly to that existing site root.
-type CreatePageInput struct {
+// CreateBookmarkInput specifies fields for creating a bookmark (site root or child page).
+// When ParentID > 0, the bookmark is attached directly under that existing site root.
+// When ParentID == 0, the backend decides automatically from the normalized URL:
+// a bare root URL (no path/query/fragment) creates a site root, whereas a specific page URL
+// auto-attributes to (or auto-creates) its domain's site root and creates a child page.
+type CreateBookmarkInput struct {
 	ParentID    int64    `json:"parentId"`
 	URL         string   `json:"url"`
 	Title       string   `json:"title"`
@@ -143,6 +137,7 @@ func (s *Service) InspectURL(ctx context.Context, rawURL string) (URLInspectResu
 		NormalizedURL:     parsed.NormalizedURL,
 		Domain:            parsed.Domain,
 		SiteURL:           parsed.SiteURL,
+		IsRootURL:         parsed.IsRootURL,
 		HasDuplicate:      len(matches) > 0,
 		ExistingBookmarks: matches,
 	}
@@ -152,14 +147,27 @@ func (s *Service) InspectURL(ctx context.Context, rawURL string) (URLInspectResu
 	return res, nil
 }
 
-// CreateSite validates and inserts a new site root with optional direct tags,
-// syncing the in-memory tag index strictly after SQLite commits.
-func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (BookmarkDetail, error) {
+// CreateBookmark normalizes the URL and creates either a site root or a child page:
+//   - ParentID > 0: creates a child page directly under the specified site root.
+//   - ParentID == 0 & bare root URL: creates a site root (rejecting duplicate domains).
+//   - ParentID == 0 & specific page URL: resolves or auto-creates the domain's site root,
+//     then creates a child page under it.
+func (s *Service) CreateBookmark(ctx context.Context, in CreateBookmarkInput) (BookmarkDetail, error) {
+	if in.ParentID < 0 {
+		return BookmarkDetail{}, fmt.Errorf("%w: %d", ErrInvalidID, in.ParentID)
+	}
 	parsed, err := NormalizeURL(in.URL)
 	if err != nil {
 		return BookmarkDetail{}, err
 	}
 
+	if in.ParentID == 0 && parsed.IsRootURL {
+		return s.createSiteRoot(ctx, parsed, in)
+	}
+	return s.createChildPage(ctx, parsed, in)
+}
+
+func (s *Service) createSiteRoot(ctx context.Context, parsed ParsedURL, in CreateBookmarkInput) (BookmarkDetail, error) {
 	now := s.now()
 	siteInput := Bookmark{
 		ParentID:    0,
@@ -176,7 +184,7 @@ func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (BookmarkD
 		created     Bookmark
 		tagOnCommit func()
 	)
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		var txErr error
 		created, txErr = s.repo.create(ctx, tx, siteInput)
 		if txErr != nil {
@@ -201,17 +209,7 @@ func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (BookmarkD
 	return s.buildDetail(created, nil, 0, 0)
 }
 
-// CreatePage normalizes the URL, resolves (or auto-creates) the owning site root,
-// inserts the child bookmark with optional direct tags in one transaction, and syncs memory on commit.
-func (s *Service) CreatePage(ctx context.Context, in CreatePageInput) (BookmarkDetail, error) {
-	if in.ParentID < 0 {
-		return BookmarkDetail{}, fmt.Errorf("%w: %d", ErrInvalidID, in.ParentID)
-	}
-	parsed, err := NormalizeURL(in.URL)
-	if err != nil {
-		return BookmarkDetail{}, err
-	}
-
+func (s *Service) createChildPage(ctx context.Context, parsed ParsedURL, in CreateBookmarkInput) (BookmarkDetail, error) {
 	now := s.now()
 	var (
 		site        Bookmark
@@ -219,7 +217,7 @@ func (s *Service) CreatePage(ctx context.Context, in CreatePageInput) (BookmarkD
 		createdPage Bookmark
 		tagOnCommit func()
 	)
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		var txErr error
 		if in.ParentID > 0 {
 			site, txErr = s.resolveTargetSiteRootTx(ctx, tx, in.ParentID)

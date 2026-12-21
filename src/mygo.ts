@@ -4,12 +4,130 @@ import { bind } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface Bookmark {
+  id: number;
+  parentId: number;
+  domain: string;
+  url: string;
+  title: string;
+  description: string;
+  faviconKey: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BookmarkDetail {
+  id: number;
+  parentId: number;
+  domain: string;
+  url: string;
+  title: string;
+  description: string;
+  faviconKey: string;
+  createdAt: number;
+  updatedAt: number;
+  childCount: number;
+  ownTags: Tag[];
+  parent?: BookmarkRef;
+  inheritedTags: Tag[];
+  attachmentCount: number;
+}
+
+export interface BookmarkListResult {
+  items: BookmarkSummary[];
+  total: number;
+}
+
+export interface BookmarkRef {
+  id: number;
+  domain: string;
+  url: string;
+  title: string;
+  faviconKey: string;
+}
+
+export interface BookmarkSummary {
+  id: number;
+  parentId: number;
+  domain: string;
+  url: string;
+  title: string;
+  description: string;
+  faviconKey: string;
+  createdAt: number;
+  updatedAt: number;
+  childCount: number;
+  ownTags: Tag[];
+}
+
+export interface CreateBookmarkInput {
+  parentId: number;
+  url: string;
+  title: string;
+  description: string;
+  faviconKey: string;
+  tags: string[];
+}
+
+export interface DeleteOptions {
+  deleteAttachments: boolean;
+}
+
 export interface EntityTags {
   own: Tag[];
   inherited: Tag[];
 }
 
 export type EntityType = string;
+
+export interface FaviconResult {
+  normalizedUrl: string;
+  domain: string;
+  faviconKey: string;
+  fetchError?: string;
+}
+
+export interface Filter {
+  all: number[];
+  any: number[];
+  exclude: number[];
+}
+
+export interface ListChildrenInput {
+  parentId: number;
+  sortBy: SortOrder;
+  limit: number;
+  offset: number;
+}
+
+export interface ListSitesInput {
+  sortBy: SortOrder;
+}
+
+export interface PageMeta {
+  normalizedUrl: string;
+  domain: string;
+  siteUrl: string;
+  title: string;
+  description: string;
+  fetchError?: string;
+}
+
+export interface SearchInput {
+  query: string;
+  tagFilter: Filter;
+  parentId: number;
+  sortBy: SortOrder;
+  limit: number;
+  offset: number;
+}
+
+export interface SearchResult {
+  items: BookmarkDetail[];
+  total: number;
+}
+
+export type SortOrder = string;
 
 export interface Tag {
   id: number;
@@ -23,6 +141,27 @@ export interface TagRefInfo {
   createdAt: number;
   bookmarkCount: number;
   refCount: number;
+}
+
+export interface URLInspectResult {
+  normalizedUrl: string;
+  domain: string;
+  siteUrl: string;
+  isRootUrl: boolean;
+  hasDuplicate: boolean;
+  existingSite?: Bookmark;
+  existingBookmarks: Bookmark[];
+}
+
+export interface UpdateBookmarkInput {
+  id: number;
+  parentId: number;
+  url: string;
+  title: string;
+  description: string;
+  faviconKey: string;
+  updateTags: boolean;
+  tags: string[];
 }
 
 // ---- Services ----
@@ -50,4 +189,38 @@ export const TagService = {
   setEntityTags: bind<[EntityType, number, string[]], Tag[]>("TagService.SetEntityTags", (entityType: EntityType, entityID: number, names: string[]) => [entityType, entityID, names]),
   /** Suggest returns up to limit tags matching query from the in-memory index. */
   suggest: bind<[string, number], Tag[]>("TagService.Suggest", (query: string, limit: number) => [query, limit]),
+} as const;
+
+/**
+ * BookmarkService exposes unified bookmark management, search, and metadata/favicon
+ * fetching to the frontend via MyGo RPC bindings. It is a thin adapter with no business logic.
+ */
+export const BookmarkService = {
+  /**
+   * CreateBookmark creates a site root or child page based on ParentID and URL structure.
+   * ParentID > 0 attaches directly under that site root; ParentID == 0 auto-detects site root
+   * vs child page (auto-creating the domain's site root when needed).
+   */
+  createBookmark: bind<[CreateBookmarkInput], BookmarkDetail>("BookmarkService.CreateBookmark", (in_: CreateBookmarkInput) => [in_]),
+  /** Delete removes a bookmark and its direct tags. Site roots with remaining child pages are rejected. */
+  delete: bind<[number, DeleteOptions], void>("BookmarkService.Delete", (id: number, opts: DeleteOptions) => [id, opts]),
+  /** FetchFavicon independently resolves and saves a favicon under QuickStashData/icons/. */
+  fetchFavicon: bind<[string], FaviconResult>("BookmarkService.FetchFavicon", (rawURL: string) => [rawURL]),
+  /** FetchPageMeta performs best-effort HTML <head> title and description extraction without fetching icons. */
+  fetchPageMeta: bind<[string], PageMeta>("BookmarkService.FetchPageMeta", (rawURL: string) => [rawURL]),
+  /** Get returns full details for any bookmark (site root or child page). */
+  get: bind<[number], BookmarkDetail>("BookmarkService.Get", (id: number) => [id]),
+  /**
+   * InspectURL validates and normalizes rawURL, reports whether it is a bare root URL,
+   * previews the owning site root, and checks for duplicates.
+   */
+  inspectURL: bind<[string], URLInspectResult>("BookmarkService.InspectURL", (rawURL: string) => [rawURL]),
+  /** ListChildren returns child pages owned by ParentID with sorting and optional pagination. */
+  listChildren: bind<[ListChildrenInput], BookmarkListResult>("BookmarkService.ListChildren", (in_: ListChildrenInput) => [in_]),
+  /** ListSites returns all site roots ordered by SortBy with child counts and direct tags. */
+  listSites: bind<[ListSitesInput], BookmarkSummary[]>("BookmarkService.ListSites", (in_: ListSitesInput) => [in_]),
+  /** Search runs combined full-text and multi-tag AND/OR/NOT filtering across sites and pages as peers. */
+  search: bind<[SearchInput], SearchResult>("BookmarkService.Search", (in_: SearchInput) => [in_]),
+  /** Update edits a bookmark's metadata, optional parent site attribution, and optional direct tags. */
+  update: bind<[UpdateBookmarkInput], BookmarkDetail>("BookmarkService.Update", (in_: UpdateBookmarkInput) => [in_]),
 } as const;

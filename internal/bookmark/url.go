@@ -10,11 +10,12 @@ import (
 )
 
 // ParsedURL holds the lossless normalized bookmark URL alongside its canonical
-// site domain and default homepage URL used for automatic site attribution.
+// site domain, default homepage URL, and whether the URL points to a bare site root.
 type ParsedURL struct {
 	NormalizedURL string
 	Domain        string
 	SiteURL       string
+	IsRootURL     bool
 }
 
 // trackingQueryParams lists widely agreed ad/analytics parameters that never affect
@@ -82,6 +83,7 @@ func NormalizeURL(raw string) (ParsedURL, error) {
 		NormalizedURL: u.String(),
 		Domain:        domain,
 		SiteURL:       siteURL,
+		IsRootURL:     u.Path == "" && u.RawQuery == "" && u.Fragment == "",
 	}, nil
 }
 

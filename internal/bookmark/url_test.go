@@ -218,3 +218,26 @@ func TestNormalizeURL_QueryOrderIdempotent(t *testing.T) {
 		t.Errorf("expected identical normalized URLs, got %q vs %q", a.NormalizedURL, b.NormalizedURL)
 	}
 }
+
+func TestNormalizeURL_IsRootURL(t *testing.T) {
+	tests := []struct {
+		raw      string
+		wantRoot bool
+	}{
+		{raw: "github.com", wantRoot: true},
+		{raw: "https://www.github.com/", wantRoot: true},
+		{raw: "http://localhost:3000/?utm_source=test#", wantRoot: true},
+		{raw: "https://github.com/egoist/mygo", wantRoot: false},
+		{raw: "https://example.com/?q=1", wantRoot: false},
+		{raw: "https://app.example.com/#/settings", wantRoot: false},
+	}
+	for _, tc := range tests {
+		got, err := NormalizeURL(tc.raw)
+		if err != nil {
+			t.Fatalf("NormalizeURL(%q): %v", tc.raw, err)
+		}
+		if got.IsRootURL != tc.wantRoot {
+			t.Errorf("NormalizeURL(%q).IsRootURL = %v, want %v", tc.raw, got.IsRootURL, tc.wantRoot)
+		}
+	}
+}

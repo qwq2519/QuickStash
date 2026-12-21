@@ -96,10 +96,12 @@ func TestRepoCRUDAndConstraints(t *testing.T) {
 		t.Fatalf("findByURL miss = (%#v, %v), want non-nil empty slice", miss, err)
 	}
 
-	// Targeted favicon update.
-	updated, err := r.updateFavicon(ctx, q, site.ID, "github-v2.png", 200)
+	// Update bookmark fields.
+	site.FaviconKey = "github-v2.png"
+	site.UpdatedAt = 200
+	updated, err := r.update(ctx, q, site)
 	if err != nil || updated.FaviconKey != "github-v2.png" || updated.UpdatedAt != 200 {
-		t.Fatalf("updateFavicon = (%+v, %v)", updated, err)
+		t.Fatalf("update = (%+v, %v)", updated, err)
 	}
 
 	// Delete child and verify missing-ID guards.

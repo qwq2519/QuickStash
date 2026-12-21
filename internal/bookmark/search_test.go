@@ -22,32 +22,32 @@ func TestServiceSearch_PeerTextFallbackAndSpecialChars(t *testing.T) {
 		return tick
 	}
 
-	goSite, err := svc.CreateSite(ctx, CreateSiteInput{
+	goSite, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:         "https://go.dev",
 		Title:       "Go Official",
 		Description: "Go language portal",
 		Tags:        []string{"dev::go"},
 	})
 	if err != nil {
-		t.Fatalf("CreateSite go.dev: %v", err)
+		t.Fatalf("CreateBookmark go.dev: %v", err)
 	}
-	goPage, err := svc.CreatePage(ctx, CreatePageInput{
+	goPage, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:         "https://go.dev/doc/effective_go",
 		Title:       "Effective Go Guide",
 		Description: "Concurrency & 100% pure_go tips",
 		Tags:        []string{"guide"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage goPage: %v", err)
+		t.Fatalf("CreateBookmark goPage: %v", err)
 	}
-	catPage, err := svc.CreatePage(ctx, CreatePageInput{
+	catPage, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:         "https://memes.example.com/cat/1",
 		Title:       "橘猫摊手表情包",
 		Description: "QuickStash 可爱猫猫合集",
 		Tags:        []string{"表情包::猫猫"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage catPage: %v", err)
+		t.Fatalf("CreateBookmark catPage: %v", err)
 	}
 
 	att.counts[goSite.ID] = 1
@@ -128,37 +128,37 @@ func TestServiceSearch_MultiTagInheritanceParentScopeAndPagination(t *testing.T)
 		return tick
 	}
 
-	site, err := svc.CreateSite(ctx, CreateSiteInput{
+	site, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://github.com",
 		Title: "GitHub",
 		Tags:  []string{"code"},
 	})
 	if err != nil {
-		t.Fatalf("CreateSite: %v", err)
+		t.Fatalf("CreateBookmark site: %v", err)
 	}
-	p1, err := svc.CreatePage(ctx, CreatePageInput{
+	p1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://github.com/egoist/mygo",
 		Title: "MyGo Framework",
 		Tags:  []string{"go", "desktop"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage p1: %v", err)
+		t.Fatalf("CreateBookmark p1: %v", err)
 	}
-	p2, err := svc.CreatePage(ctx, CreatePageInput{
+	p2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://github.com/golang/go",
 		Title: "Go Compiler",
 		Tags:  []string{"go", "nsfw_demo"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage p2: %v", err)
+		t.Fatalf("CreateBookmark p2: %v", err)
 	}
-	p3, err := svc.CreatePage(ctx, CreatePageInput{
+	p3, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://github.com/vitejs/vite",
 		Title: "Vite Tool",
 		Tags:  []string{"frontend"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePage p3: %v", err)
+		t.Fatalf("CreateBookmark p3: %v", err)
 	}
 
 	tagIDByName := make(map[string]int64)

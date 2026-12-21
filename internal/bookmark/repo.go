@@ -83,24 +83,6 @@ func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 	return r.getByID(ctx, exec, b.ID)
 }
 
-func (r *repo) updateFavicon(ctx context.Context, exec db.DBTX, id int64, faviconKey string, updatedAt int64) (Bookmark, error) {
-	res, err := exec.ExecContext(ctx,
-		`UPDATE bookmarks SET favicon_key = ?, updated_at = ? WHERE id = ?;`,
-		faviconKey, updatedAt, id,
-	)
-	if err != nil {
-		return Bookmark{}, fmt.Errorf("update favicon for bookmark id=%d: %w", id, err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return Bookmark{}, fmt.Errorf("check updated favicon rows id=%d: %w", id, err)
-	}
-	if affected == 0 {
-		return Bookmark{}, fmt.Errorf("%w: id=%d", ErrNotFound, id)
-	}
-	return r.getByID(ctx, exec, id)
-}
-
 func (r *repo) delete(ctx context.Context, exec db.DBTX, id int64) error {
 	res, err := exec.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?;`, id)
 	if err != nil {

@@ -37,6 +37,9 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if app.tags == nil {
 		t.Fatal("expected initialized tag service")
 	}
+	if app.bookmarks == nil {
+		t.Fatal("expected initialized bookmark service")
+	}
 	if got := app.tags.ListTags(); len(got) != 0 {
 		t.Fatalf("initial tag list len = %d, want 0", len(got))
 	}
@@ -70,6 +73,9 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	}
 	if !strings.Contains(logText, `msg="tag index ready"`) {
 		t.Fatalf("log missing tag index ready entry: %s", logText)
+	}
+	if !strings.Contains(logText, `msg="bookmark service ready"`) {
+		t.Fatalf("log missing bookmark service ready entry: %s", logText)
 	}
 	if !strings.Contains(logText, `msg="quickstash stopped"`) {
 		t.Fatalf("log missing shutdown entry: %s", logText)

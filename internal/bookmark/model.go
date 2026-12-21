@@ -111,14 +111,22 @@ type BookmarkDetail struct {
 	AttachmentCount int          `json:"attachmentCount"`
 }
 
-// FetchedMeta holds best-effort web metadata extracted from a URL.
+// PageMeta holds best-effort title and description extracted from a page's HTML <head>.
 // FetchError is populated on non-fatal network/parse degradation so saving is never blocked.
-type FetchedMeta struct {
+type PageMeta struct {
 	NormalizedURL string `json:"normalizedUrl"`
 	Domain        string `json:"domain"`
 	SiteURL       string `json:"siteUrl"`
 	Title         string `json:"title"`
 	Description   string `json:"description"`
+	FetchError    string `json:"fetchError,omitempty"`
+}
+
+// FaviconResult holds the saved favicon filename (under QuickStashData/icons/) from an
+// independent icon fetch. FetchError is populated on non-fatal failure.
+type FaviconResult struct {
+	NormalizedURL string `json:"normalizedUrl"`
+	Domain        string `json:"domain"`
 	FaviconKey    string `json:"faviconKey"`
 	FetchError    string `json:"fetchError,omitempty"`
 }
@@ -146,9 +154,10 @@ type AttachmentHook interface {
 	CountByBookmarks(ctx context.Context, bookmarkIDs []int64) (map[int64]int, error)
 }
 
-// MetaFetcher extracts best-effort metadata and favicon for a normalized URL.
+// MetaFetcher extracts best-effort web page metadata and favicons independently.
 // MVP 1 uses a built-in lightweight Go HTTP fetcher; future milestones can swap in
 // a routing fetcher that dispatches per-site external scripts (e.g. Python extractors).
 type MetaFetcher interface {
-	Fetch(ctx context.Context, parsed ParsedURL) (FetchedMeta, error)
+	FetchPageMeta(ctx context.Context, parsed ParsedURL) (PageMeta, error)
+	FetchFavicon(ctx context.Context, parsed ParsedURL) (FaviconResult, error)
 }
