@@ -19,6 +19,7 @@
 
 ### 02 UI / UX 设计（`02-design/`）
 - [信息架构与核心交互设计](./02-design/information-architecture.md) — 实体层级、标签交并集与继承规则、图库/视频浏览与重建交互
+- [Bookmark（收藏）Tab UI / UX 交互设计](./02-design/bookmarks-ui-ux.md) — 无常驻左栏与无弹窗工作台、网站卡片/网页列表分形态浏览、面包屑与右栏联动及接口对齐清单
 
 ### 03 技术架构（`03-architecture/`）
 - [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、SQLite 配置、按业务拆分的表结构、Go 内存标签运算与轻指纹重建
