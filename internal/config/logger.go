@@ -75,9 +75,11 @@ func InitLogger(opts LogOptions) (*Logger, error) {
 	}
 	// Open today's log file and prune expired files eagerly on startup so permission
 	// errors fail fast and retention stays bounded even on quiet runs.
-	if err := fw.ensureOpenLocked(nowFn()); err != nil {
+	now := nowFn()
+	if _, err := fw.ensureOpenLocked(now); err != nil {
 		return nil, err
 	}
+	fw.pruneOldFiles(now)
 
 	var output io.Writer = fw
 	if opts.AlsoStderr {
@@ -155,17 +157,25 @@ type dailyFileWriter struct {
 
 func (w *dailyFileWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	if w.closed {
+		w.mu.Unlock()
 		return 0, os.ErrClosed
 	}
 
 	now := w.now()
-	if err := w.ensureOpenLocked(now); err != nil {
+	rotated, err := w.ensureOpenLocked(now)
+	if err != nil {
+		w.mu.Unlock()
 		return 0, err
 	}
-	return w.file.Write(p)
+	n, writeErr := w.file.Write(p)
+	w.mu.Unlock()
+
+	if rotated {
+		// Prune expired files outside w.mu so directory scans never block concurrent log writes.
+		w.pruneOldFiles(now)
+	}
+	return n, writeErr
 }
 
 func (w *dailyFileWriter) currentPath() string {
@@ -189,10 +199,10 @@ func (w *dailyFileWriter) Close() error {
 	return errors.Join(syncErr, closeErr)
 }
 
-func (w *dailyFileWriter) ensureOpenLocked(now time.Time) error {
+func (w *dailyFileWriter) ensureOpenLocked(now time.Time) (bool, error) {
 	today := now.Format(logDateLayout)
 	if w.file != nil && w.currentDate == today {
-		return nil
+		return false, nil
 	}
 
 	if w.file != nil {
@@ -204,19 +214,18 @@ func (w *dailyFileWriter) ensureOpenLocked(now time.Time) error {
 	target := filepath.Join(w.dir, logFilePrefix+today+logFileExt)
 	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return fmt.Errorf("open daily log file %q: %w", target, err)
+		return false, fmt.Errorf("open daily log file %q: %w", target, err)
 	}
 	w.file = f
 	w.filePath = target
 	w.currentDate = today
-
-	w.pruneOldFilesLocked(now)
-	return nil
+	return true, nil
 }
 
-// pruneOldFilesLocked removes only daily log files strictly matching quickstash-YYYY-MM-DD.log
+// pruneOldFiles removes only daily log files strictly matching quickstash-YYYY-MM-DD.log
 // whose date falls before the configured retention window; unrelated files are never touched.
-func (w *dailyFileWriter) pruneOldFilesLocked(now time.Time) {
+// Reads only immutable writer fields (dir, retentionDays) so it is safe to call unlocked.
+func (w *dailyFileWriter) pruneOldFiles(now time.Time) {
 	entries, err := os.ReadDir(w.dir)
 	if err != nil {
 		return
@@ -230,17 +239,20 @@ func (w *dailyFileWriter) pruneOldFilesLocked(now time.Time) {
 		if entry.IsDir() {
 			continue
 		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, logFilePrefix) || !strings.HasSuffix(name, logFileExt) {
+		afterPrefix, ok := strings.CutPrefix(entry.Name(), logFilePrefix)
+		if !ok {
 			continue
 		}
-		datePart := strings.TrimSuffix(strings.TrimPrefix(name, logFilePrefix), logFileExt)
+		datePart, ok := strings.CutSuffix(afterPrefix, logFileExt)
+		if !ok {
+			continue
+		}
 		fileDate, err := time.ParseInLocation(logDateLayout, datePart, loc)
 		if err != nil {
 			continue
 		}
 		if fileDate.Before(cutoff) {
-			_ = os.Remove(filepath.Join(w.dir, name))
+			_ = os.Remove(filepath.Join(w.dir, entry.Name()))
 		}
 	}
 }

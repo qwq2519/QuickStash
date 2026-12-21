@@ -74,6 +74,17 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 		return nil, fmt.Errorf("bootstrap config: %w", err)
 	}
 
+	app := &runtimeApp{
+		paths: paths,
+		cfg:   cfg,
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = app.closeResources(false)
+		}
+	}()
+
 	logger, err := config.InitLogger(config.LogOptions{
 		Dir:           paths.LogsDir,
 		Level:         cfg.Log.Level,
@@ -83,6 +94,7 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init logger: %w", err)
 	}
+	app.logger = logger
 
 	slog.Info("quickstash starting",
 		"pid", os.Getpid(),
@@ -95,36 +107,27 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	database, err := db.Open(paths.DBFile)
 	if err != nil {
 		slog.Error("failed to open database", "path", paths.DBFile, "err", err)
-		_ = logger.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	app.db = database
 
-	ctx, cancel := context.WithCancel(context.Background())
-	if schemaVer, verErr := database.SchemaVersion(ctx); verErr != nil {
+	app.ctx, app.cancel = context.WithCancel(context.Background())
+	if schemaVer, verErr := database.SchemaVersion(app.ctx); verErr != nil {
 		slog.Warn("failed to read database schema version", "err", verErr)
 	} else {
 		slog.Info("database ready", "path", paths.DBFile, "schema_version", schemaVer)
 	}
 
-	tagSvc, err := tag.NewService(ctx, database)
+	tagSvc, err := tag.NewService(app.ctx, database)
 	if err != nil {
 		slog.Error("failed to initialize tag service", "err", err)
-		cancel()
-		_ = database.Close()
-		_ = logger.Close()
 		return nil, fmt.Errorf("init tag service: %w", err)
 	}
+	app.tags = tagSvc
 	slog.Info("tag index ready", "tag_count", len(tagSvc.ListTags()))
 
-	return &runtimeApp{
-		ctx:    ctx,
-		cancel: cancel,
-		paths:  paths,
-		cfg:    cfg,
-		logger: logger,
-		db:     database,
-		tags:   tagSvc,
-	}, nil
+	ready = true
+	return app, nil
 }
 
 func (a *runtimeApp) registerBindings() {
@@ -166,6 +169,10 @@ func (a *runtimeApp) configureLifecycle() {
 // Close shuts down resources in reverse startup order: cancel background workers,
 // checkpoint and close SQLite, emit the final stop record, then release the log file handle.
 func (a *runtimeApp) Close() error {
+	return a.closeResources(true)
+}
+
+func (a *runtimeApp) closeResources(emitStopLog bool) error {
 	if a == nil {
 		return nil
 	}
@@ -174,6 +181,7 @@ func (a *runtimeApp) Close() error {
 
 	if a.cancel != nil {
 		a.cancel()
+		a.cancel = nil
 	}
 
 	if a.db != nil {
@@ -184,7 +192,9 @@ func (a *runtimeApp) Close() error {
 		a.db = nil
 	}
 
-	slog.Info("quickstash stopped", "pid", os.Getpid())
+	if emitStopLog && a.logger != nil {
+		slog.Info("quickstash stopped", "pid", os.Getpid())
+	}
 
 	if a.logger != nil {
 		if err := a.logger.Close(); err != nil {

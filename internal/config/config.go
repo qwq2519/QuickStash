@@ -140,19 +140,24 @@ func (p Paths) EnsureDirs() error {
 
 // Load reads config.toml from path. When the file does not exist, it returns DefaultConfig.
 func Load(path string) (Config, error) {
+	cfg, _, err := loadConfig(path)
+	return cfg, err
+}
+
+func loadConfig(path string) (Config, bool, error) {
 	cfg := DefaultConfig()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return cfg, nil
+			return cfg, false, nil
 		}
-		return Config{}, fmt.Errorf("read config %q: %w", path, err)
+		return Config{}, false, fmt.Errorf("read config %q: %w", path, err)
 	}
 	if _, err := toml.Decode(string(data), &cfg); err != nil {
-		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
+		return Config{}, true, fmt.Errorf("parse config %q: %w", path, err)
 	}
 	normalizeConfig(&cfg)
-	return cfg, nil
+	return cfg, true, nil
 }
 
 // Save writes cfg to path atomically via a temporary file in the same directory.
@@ -219,12 +224,11 @@ func Bootstrap(rootOverride string) (Paths, Config, error) {
 		return Paths{}, Config{}, err
 	}
 
-	_, statErr := os.Stat(paths.ConfigFile)
-	cfg, err := Load(paths.ConfigFile)
+	cfg, existed, err := loadConfig(paths.ConfigFile)
 	if err != nil {
 		return Paths{}, Config{}, err
 	}
-	if errors.Is(statErr, os.ErrNotExist) {
+	if !existed {
 		if err := Save(paths.ConfigFile, cfg); err != nil {
 			return Paths{}, Config{}, err
 		}
@@ -233,15 +237,15 @@ func Bootstrap(rootOverride string) (Paths, Config, error) {
 }
 
 func normalizeConfig(cfg *Config) {
-	switch strings.ToLower(strings.TrimSpace(cfg.UI.Theme)) {
+	switch theme := strings.ToLower(strings.TrimSpace(cfg.UI.Theme)); theme {
 	case "light", "dark", "system":
-		cfg.UI.Theme = strings.ToLower(strings.TrimSpace(cfg.UI.Theme))
+		cfg.UI.Theme = theme
 	default:
 		cfg.UI.Theme = "system"
 	}
-	switch strings.ToLower(strings.TrimSpace(cfg.Log.Level)) {
+	switch level := strings.ToLower(strings.TrimSpace(cfg.Log.Level)); level {
 	case "debug", "info", "warn", "error":
-		cfg.Log.Level = strings.ToLower(strings.TrimSpace(cfg.Log.Level))
+		cfg.Log.Level = level
 	default:
 		cfg.Log.Level = "info"
 	}

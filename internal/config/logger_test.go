@@ -5,26 +5,35 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestInitLogger_WritesDailyFileAndSetsDefault(t *testing.T) {
+func initTestLogger(t *testing.T, opts LogOptions) *Logger {
+	t.Helper()
 	prevDefault := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(prevDefault) })
 
+	logger, err := InitLogger(opts)
+	if err != nil {
+		t.Fatalf("InitLogger returned error: %v", err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	return logger
+}
+
+func TestInitLogger_WritesDailyFileAndSetsDefault(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "cache", "logs")
 	fixedTime := time.Date(2026, 12, 19, 20, 10, 0, 0, time.Local)
 
-	logger, err := InitLogger(LogOptions{
+	logger := initTestLogger(t, LogOptions{
 		Dir:           logDir,
 		Level:         "info",
 		RetentionDays: 7,
 		Now:           func() time.Time { return fixedTime },
 	})
-	if err != nil {
-		t.Fatalf("InitLogger returned error: %v", err)
-	}
 
 	// Callers in other packages only import stdlib log/slog and write via slog.Default.
 	slog.Debug("debug message should be filtered out")
@@ -61,28 +70,30 @@ func TestInitLogger_WritesDailyFileAndSetsDefault(t *testing.T) {
 }
 
 func TestInitLogger_RotatesAcrossMidnight(t *testing.T) {
-	prevDefault := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(prevDefault) })
-
 	logDir := t.TempDir()
-	current := time.Date(2026, 12, 19, 23, 59, 50, 0, time.Local)
+	var clock atomic.Value
+	clock.Store(time.Date(2026, 12, 19, 23, 59, 50, 0, time.Local))
 
-	logger, err := InitLogger(LogOptions{
+	initTestLogger(t, LogOptions{
 		Dir:           logDir,
 		Level:         "debug",
 		RetentionDays: 7,
-		Now:           func() time.Time { return current },
+		Now:           func() time.Time { return clock.Load().(time.Time) },
 	})
-	if err != nil {
-		t.Fatalf("InitLogger returned error: %v", err)
-	}
-	defer logger.Close()
 
 	slog.Debug("day one entry")
 
-	// Advance clock past midnight and emit another entry.
-	current = time.Date(2026, 12, 20, 0, 0, 5, 0, time.Local)
-	slog.Info("day two entry")
+	// Advance clock past midnight and emit concurrent entries to exercise unlocked pruning.
+	clock.Store(time.Date(2026, 12, 20, 0, 0, 5, 0, time.Local))
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			slog.Info("day two entry", "worker", id)
+		}(i)
+	}
+	wg.Wait()
 
 	day1Raw, err := os.ReadFile(filepath.Join(logDir, "quickstash-2026-12-19.log"))
 	if err != nil {
@@ -105,9 +116,6 @@ func TestInitLogger_RotatesAcrossMidnight(t *testing.T) {
 }
 
 func TestInitLogger_PrunesExpiredLogsOnly(t *testing.T) {
-	prevDefault := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(prevDefault) })
-
 	logDir := t.TempDir()
 	today := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 
@@ -126,16 +134,12 @@ func TestInitLogger_PrunesExpiredLogsOnly(t *testing.T) {
 		}
 	}
 
-	logger, err := InitLogger(LogOptions{
+	initTestLogger(t, LogOptions{
 		Dir:           logDir,
 		Level:         "info",
 		RetentionDays: 7,
 		Now:           func() time.Time { return today },
 	})
-	if err != nil {
-		t.Fatalf("InitLogger returned error: %v", err)
-	}
-	defer logger.Close()
 
 	for name, wantExist := range seedFiles {
 		_, statErr := os.Stat(filepath.Join(logDir, name))
