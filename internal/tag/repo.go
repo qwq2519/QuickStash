@@ -18,6 +18,15 @@ type dbtx interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// indexSnapshot holds the complete SQLite state loaded into the in-memory tag index at startup.
+type indexSnapshot struct {
+	tags       []Tag
+	siteIDs    []int64
+	siteTagIDs map[int64][]int64
+	pageSite   map[int64]int64
+	pageTagIDs map[int64][]int64
+}
+
 type repo struct {
 	db *db.DB
 }
@@ -26,58 +35,51 @@ func newRepo(database *db.DB) *repo {
 	return &repo{db: database}
 }
 
-func validateEntityRef(et EntityType, entityID int64) (joinTable, entityCol, ownerTable string, err error) {
+func validateEntityRef(et EntityType, entityID int64) (joinTable, entityCol string, err error) {
 	switch et {
 	case EntitySite:
-		joinTable, entityCol, ownerTable = "site_tags", "site_id", "sites"
+		joinTable, entityCol = "site_tags", "site_id"
 	case EntityPage:
-		joinTable, entityCol, ownerTable = "page_tags", "page_id", "pages"
+		joinTable, entityCol = "page_tags", "page_id"
 	default:
-		return "", "", "", fmt.Errorf("%w: %q", ErrInvalidEntityType, et)
+		return "", "", fmt.Errorf("%w: %q", ErrInvalidEntityType, et)
 	}
 	if entityID <= 0 {
-		return "", "", "", fmt.Errorf("%w: %d", ErrInvalidEntityID, entityID)
+		return "", "", fmt.Errorf("%w: %d", ErrInvalidEntityID, entityID)
 	}
-	return joinTable, entityCol, ownerTable, nil
+	return joinTable, entityCol, nil
 }
 
-func (r *repo) listTagRefInfos(ctx context.Context, q dbtx) ([]TagRefInfo, error) {
-	// Pre-aggregate each join table in a subquery to avoid Cartesian row multiplication.
-	const stmt = `
-		SELECT
-			t.id,
-			t.name,
-			t.created_at,
-			COALESCE(st.cnt, 0) AS site_count,
-			COALESCE(pt.cnt, 0) AS page_count
-		FROM tags t
-		LEFT JOIN (
-			SELECT tag_id, COUNT(*) AS cnt FROM site_tags GROUP BY tag_id
-		) st ON st.tag_id = t.id
-		LEFT JOIN (
-			SELECT tag_id, COUNT(*) AS cnt FROM page_tags GROUP BY tag_id
-		) pt ON pt.tag_id = t.id
-		ORDER BY t.name ASC;`
-
-	rows, err := q.QueryContext(ctx, stmt)
+// loadSnapshot reads all tag dictionary entries, entity IDs, page->site ownership,
+// and tag join rows in one pass to hydrate or rebuild the in-memory index.
+func (r *repo) loadSnapshot(ctx context.Context, q dbtx) (indexSnapshot, error) {
+	tags, err := r.loadAllTags(ctx, q)
 	if err != nil {
-		return nil, fmt.Errorf("list tag ref infos: %w", err)
+		return indexSnapshot{}, err
 	}
-	defer rows.Close()
-
-	out := []TagRefInfo{}
-	for rows.Next() {
-		var item TagRefInfo
-		if err := rows.Scan(&item.ID, &item.Name, &item.CreatedAt, &item.SiteCount, &item.PageCount); err != nil {
-			return nil, fmt.Errorf("scan tag ref info: %w", err)
-		}
-		item.RefCount = item.SiteCount + item.PageCount
-		out = append(out, item)
+	siteIDs, err := r.loadAllSiteIDs(ctx, q)
+	if err != nil {
+		return indexSnapshot{}, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate tag ref infos: %w", err)
+	siteTagIDs, err := r.loadTagPairs(ctx, q, `SELECT site_id, tag_id FROM site_tags ORDER BY site_id ASC, tag_id ASC;`, "site tags")
+	if err != nil {
+		return indexSnapshot{}, err
 	}
-	return out, nil
+	pageSite, err := r.loadAllPageSites(ctx, q)
+	if err != nil {
+		return indexSnapshot{}, err
+	}
+	pageTagIDs, err := r.loadTagPairs(ctx, q, `SELECT page_id, tag_id FROM page_tags ORDER BY page_id ASC, tag_id ASC;`, "page tags")
+	if err != nil {
+		return indexSnapshot{}, err
+	}
+	return indexSnapshot{
+		tags:       tags,
+		siteIDs:    siteIDs,
+		siteTagIDs: siteTagIDs,
+		pageSite:   pageSite,
+		pageTagIDs: pageTagIDs,
+	}, nil
 }
 
 func (r *repo) loadAllTags(ctx context.Context, q dbtx) ([]Tag, error) {
@@ -89,23 +91,65 @@ func (r *repo) loadAllTags(ctx context.Context, q dbtx) ([]Tag, error) {
 	return scanTags(rows, "load all tags")
 }
 
-func (r *repo) loadAllSiteTagIDs(ctx context.Context, q dbtx) (map[int64][]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT site_id, tag_id FROM site_tags ORDER BY site_id ASC, tag_id ASC;`)
+func (r *repo) loadAllSiteIDs(ctx context.Context, q dbtx) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM sites ORDER BY id ASC;`)
 	if err != nil {
-		return nil, fmt.Errorf("load site tags: %w", err)
+		return nil, fmt.Errorf("load site ids: %w", err)
+	}
+	defer rows.Close()
+
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan site id: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate site ids: %w", err)
+	}
+	return out, nil
+}
+
+func (r *repo) loadAllPageSites(ctx context.Context, q dbtx) (map[int64]int64, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, site_id FROM pages ORDER BY id ASC;`)
+	if err != nil {
+		return nil, fmt.Errorf("load page site mappings: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]int64)
+	for rows.Next() {
+		var pageID, siteID int64
+		if err := rows.Scan(&pageID, &siteID); err != nil {
+			return nil, fmt.Errorf("scan page site mapping: %w", err)
+		}
+		out[pageID] = siteID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate page site mappings: %w", err)
+	}
+	return out, nil
+}
+
+func (r *repo) loadTagPairs(ctx context.Context, q dbtx, query, label string) (map[int64][]int64, error) {
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", label, err)
 	}
 	defer rows.Close()
 
 	out := make(map[int64][]int64)
 	for rows.Next() {
-		var siteID, tagID int64
-		if err := rows.Scan(&siteID, &tagID); err != nil {
-			return nil, fmt.Errorf("scan site tag: %w", err)
+		var entityID, tagID int64
+		if err := rows.Scan(&entityID, &tagID); err != nil {
+			return nil, fmt.Errorf("scan %s: %w", label, err)
 		}
-		out[siteID] = append(out[siteID], tagID)
+		out[entityID] = append(out[entityID], tagID)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate site tags: %w", err)
+		return nil, fmt.Errorf("iterate %s: %w", label, err)
 	}
 	return out, nil
 }
@@ -271,6 +315,9 @@ func (r *repo) pruneUnusedTags(ctx context.Context, exec dbtx) (int64, error) {
 	return affected, nil
 }
 
+// setEntityTagsTx verifies owner existence, creates missing tags on demand, replaces
+// direct bindings, and returns the resolved tags plus the owning siteID (for pages,
+// its parent site_id; for sites, entityID itself) so callers can sync memory on commit.
 func (r *repo) setEntityTagsTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -278,29 +325,34 @@ func (r *repo) setEntityTagsTx(
 	entityID int64,
 	names []string,
 	now int64,
-) ([]Tag, error) {
-	joinTable, entityCol, ownerTable, err := validateEntityRef(entityType, entityID)
+) ([]Tag, int64, error) {
+	joinTable, entityCol, err := validateEntityRef(entityType, entityID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	// Without SQLite foreign keys, verify the owner exists before writing join rows.
-	var exists int
-	err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s WHERE id = ?;`, ownerTable), entityID).Scan(&exists)
+	var ownerSiteID int64
+	switch entityType {
+	case EntitySite:
+		err = tx.QueryRowContext(ctx, `SELECT id FROM sites WHERE id = ?;`, entityID).Scan(&ownerSiteID)
+	case EntityPage:
+		err = tx.QueryRowContext(ctx, `SELECT site_id FROM pages WHERE id = ?;`, entityID).Scan(&ownerSiteID)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %s id=%d", ErrEntityNotFound, entityType, entityID)
+		return nil, 0, fmt.Errorf("%w: %s id=%d", ErrEntityNotFound, entityType, entityID)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("check %s id=%d existence: %w", ownerTable, entityID, err)
+		return nil, 0, fmt.Errorf("check %s id=%d existence: %w", entityType, entityID, err)
 	}
 
 	tags, err := r.ensureTagsTx(ctx, tx, names, now)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = ?;`, joinTable, entityCol), entityID); err != nil {
-		return nil, fmt.Errorf("clear %s for %s=%d: %w", joinTable, entityCol, entityID, err)
+		return nil, 0, fmt.Errorf("clear %s for %s=%d: %w", joinTable, entityCol, entityID, err)
 	}
 
 	if len(tags) > 0 {
@@ -313,14 +365,14 @@ func (r *repo) setEntityTagsTx(
 			joinTable, entityCol, pairPlaceholders(len(tags)),
 		)
 		if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {
-			return nil, fmt.Errorf("batch bind tags to %s %d: %w", entityType, entityID, err)
+			return nil, 0, fmt.Errorf("batch bind tags to %s %d: %w", entityType, entityID, err)
 		}
 	}
-	return tags, nil
+	return tags, ownerSiteID, nil
 }
 
 func (r *repo) deleteEntityTags(ctx context.Context, exec dbtx, entityType EntityType, entityID int64) error {
-	joinTable, entityCol, _, err := validateEntityRef(entityType, entityID)
+	joinTable, entityCol, err := validateEntityRef(entityType, entityID)
 	if err != nil {
 		return err
 	}
@@ -328,100 +380,6 @@ func (r *repo) deleteEntityTags(ctx context.Context, exec dbtx, entityType Entit
 		return fmt.Errorf("delete %s for %s=%d: %w", joinTable, entityCol, entityID, err)
 	}
 	return nil
-}
-
-func (r *repo) getEntityOwnTags(ctx context.Context, q dbtx, entityType EntityType, entityID int64) ([]Tag, error) {
-	joinTable, entityCol, _, err := validateEntityRef(entityType, entityID)
-	if err != nil {
-		return nil, err
-	}
-
-	stmt := fmt.Sprintf(`
-		SELECT t.id, t.name, t.created_at
-		FROM %s j
-		INNER JOIN tags t ON t.id = j.tag_id
-		WHERE j.%s = ?
-		ORDER BY t.name ASC;`, joinTable, entityCol)
-
-	rows, err := q.QueryContext(ctx, stmt, entityID)
-	if err != nil {
-		return nil, fmt.Errorf("get own tags for %s %d: %w", entityType, entityID, err)
-	}
-	defer rows.Close()
-	return scanTags(rows, fmt.Sprintf("own tags for %s %d", entityType, entityID))
-}
-
-func (r *repo) getSiteTagIDs(ctx context.Context, q dbtx, siteID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT tag_id FROM site_tags WHERE site_id = ? ORDER BY tag_id ASC;`, siteID)
-	if err != nil {
-		return nil, fmt.Errorf("get tag ids for site %d: %w", siteID, err)
-	}
-	defer rows.Close()
-
-	out := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan tag id for site %d: %w", siteID, err)
-		}
-		out = append(out, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate tag ids for site %d: %w", siteID, err)
-	}
-	return out, nil
-}
-
-func (r *repo) getPageSiteID(ctx context.Context, q dbtx, pageID int64) (int64, error) {
-	if pageID <= 0 {
-		return 0, fmt.Errorf("%w: %d", ErrInvalidEntityID, pageID)
-	}
-	var siteID int64
-	err := q.QueryRowContext(ctx, `SELECT site_id FROM pages WHERE id = ?;`, pageID).Scan(&siteID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w: page id=%d", ErrEntityNotFound, pageID)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("get site_id for page %d: %w", pageID, err)
-	}
-	return siteID, nil
-}
-
-func (r *repo) getPageOwnTagsBatch(ctx context.Context, q dbtx, pageIDs []int64) (map[int64][]Tag, error) {
-	result := make(map[int64][]Tag, len(pageIDs))
-	if len(pageIDs) == 0 {
-		return result, nil
-	}
-
-	args := make([]any, len(pageIDs))
-	for i, id := range pageIDs {
-		args[i] = id
-	}
-	stmt := fmt.Sprintf(`
-		SELECT pt.page_id, t.id, t.name, t.created_at
-		FROM page_tags pt
-		INNER JOIN tags t ON t.id = pt.tag_id
-		WHERE pt.page_id IN (%s)
-		ORDER BY pt.page_id ASC, t.name ASC;`, placeholders(len(pageIDs)))
-
-	rows, err := q.QueryContext(ctx, stmt, args...)
-	if err != nil {
-		return nil, fmt.Errorf("batch get page own tags: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var pageID int64
-		var t Tag
-		if err := rows.Scan(&pageID, &t.ID, &t.Name, &t.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan batch page own tag: %w", err)
-		}
-		result[pageID] = append(result[pageID], t)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate batch page own tags: %w", err)
-	}
-	return result, nil
 }
 
 func scanTags(rows *sql.Rows, label string) ([]Tag, error) {
