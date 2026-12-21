@@ -72,11 +72,8 @@ func TestRepo_CreateEnsureRenameAndCaseSensitivity(t *testing.T) {
 	}
 
 	// ensureTagsTx batch-inserts missing tags and returns all requested tags sorted by name.
-	var ensured []Tag
-	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		ensured, txErr = r.ensureTagsTx(ctx, tx, []string{"表情包::猫猫", "goland", "dev::go"}, 103)
-		return txErr
+	ensured, err := db.WithTxResult(ctx, database, func(tx *sql.Tx) ([]Tag, error) {
+		return r.ensureTagsTx(ctx, tx, []string{"表情包::猫猫", "goland", "dev::go"}, 103)
 	})
 	if err != nil {
 		t.Fatalf("ensureTagsTx: %v", err)
@@ -247,11 +244,8 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 	}
 
 	// Merge src ("猫") into dst ("猫猫").
-	var merged Tag
-	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		merged, txErr = r.mergeTagsTx(ctx, tx, src.ID, dst.ID)
-		return txErr
+	merged, err := db.WithTxResult(ctx, database, func(tx *sql.Tx) (Tag, error) {
+		return r.mergeTagsTx(ctx, tx, src.ID, dst.ID)
 	})
 	if err != nil {
 		t.Fatalf("mergeTagsTx: %v", err)

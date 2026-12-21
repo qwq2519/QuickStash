@@ -91,11 +91,8 @@ func (s *Service) RenameTag(ctx context.Context, id int64, rawNewName string) (T
 // MergeTags migrates all entity associations from sourceID to targetID in a single
 // transaction, deletes sourceID, and refreshes the in-memory index.
 func (s *Service) MergeTags(ctx context.Context, sourceID, targetID int64) (Tag, error) {
-	var target Tag
-	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		target, txErr = s.repo.mergeTagsTx(ctx, tx, sourceID, targetID)
-		return txErr
+	target, err := db.WithTxResult(ctx, s.db, func(tx *sql.Tx) (Tag, error) {
+		return s.repo.mergeTagsTx(ctx, tx, sourceID, targetID)
 	})
 	if err != nil {
 		return Tag{}, err

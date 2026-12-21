@@ -5,9 +5,22 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func openTestDB(t *testing.T) *DB {
+	t.Helper()
+	d, err := OpenInMemory()
+	if err != nil {
+		t.Fatalf("OpenInMemory: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = d.Close()
+	})
+	return d
+}
 
 func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
 	ctx := context.Background()
@@ -71,14 +84,10 @@ func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
 
 func TestSchema_StrictModeRejectsInvalidType(t *testing.T) {
 	ctx := context.Background()
-	d, err := OpenInMemory()
-	if err != nil {
-		t.Fatalf("OpenInMemory: %v", err)
-	}
-	defer d.Close()
+	d := openTestDB(t)
 
 	// Passing a string into an INTEGER column must fail under STRICT.
-	_, err = d.SQL().ExecContext(ctx,
+	_, err := d.SQL().ExecContext(ctx,
 		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 		"strict.test", "https://strict.test", "Strict", "not-an-integer", 100,
 	)
@@ -89,11 +98,7 @@ func TestSchema_StrictModeRejectsInvalidType(t *testing.T) {
 
 func TestSchema_FTSTriggersAutoSync(t *testing.T) {
 	ctx := context.Background()
-	d, err := OpenInMemory()
-	if err != nil {
-		t.Fatalf("OpenInMemory: %v", err)
-	}
-	defer d.Close()
+	d := openTestDB(t)
 
 	// 1. Insert site & page and verify trigram FTS5 matches both Chinese and English text.
 	res, err := d.SQL().ExecContext(ctx,
@@ -156,14 +161,10 @@ func TestSchema_FTSTriggersAutoSync(t *testing.T) {
 
 func TestWithTx_RollbackOnError(t *testing.T) {
 	ctx := context.Background()
-	d, err := OpenInMemory()
-	if err != nil {
-		t.Fatalf("OpenInMemory: %v", err)
-	}
-	defer d.Close()
+	d := openTestDB(t)
 
 	sentinel := errors.New("abort transaction")
-	err = d.WithTx(ctx, func(tx *sql.Tx) error {
+	err := d.WithTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
 			"rollback-tag", 100,
@@ -207,11 +208,7 @@ func TestMigrate_RejectsNewerSchemaVersion(t *testing.T) {
 
 func TestSchema_TagsCaseSensitiveUnique(t *testing.T) {
 	ctx := context.Background()
-	d, err := OpenInMemory()
-	if err != nil {
-		t.Fatalf("OpenInMemory: %v", err)
-	}
-	defer d.Close()
+	d := openTestDB(t)
 
 	// Different casing must coexist as separate tags.
 	for _, name := range []string{"goland", "Goland"} {
@@ -237,6 +234,82 @@ func TestSchema_TagsCaseSensitiveUnique(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatalf("tags count = %d, want 2", count)
+	}
+}
+
+func TestQueryHelpersAndPlaceholders(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	scanName := func(s RowScanner) (string, error) {
+		var name string
+		err := s.Scan(&name)
+		return name, err
+	}
+
+	// Empty QueryAll must return a non-nil empty slice for safe JSON serialization.
+	empty, err := QueryAll(ctx, d.SQL(), `SELECT name FROM tags ORDER BY name ASC;`, scanName)
+	if err != nil {
+		t.Fatalf("QueryAll empty: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("QueryAll empty = %#v, want non-nil empty slice", empty)
+	}
+
+	// QueryOne translates sql.ErrNoRows into (zero, false, nil).
+	gotName, found, err := QueryOne(ctx, d.SQL(), `SELECT name FROM tags WHERE id = ?;`, scanName, 999)
+	if err != nil || found || gotName != "" {
+		t.Fatalf("QueryOne missing = (%q, %v, %v), want (\"\", false, nil)", gotName, found, err)
+	}
+
+	// WithTxResult returns the committed value and rolls back on error.
+	insertedID, err := WithTxResult(ctx, d, func(tx *sql.Tx) (int64, error) {
+		res, err := tx.ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "alpha", 100)
+		if err != nil {
+			return 0, err
+		}
+		return res.LastInsertId()
+	})
+	if err != nil || insertedID <= 0 {
+		t.Fatalf("WithTxResult commit = (%d, %v), want positive ID", insertedID, err)
+	}
+
+	sentinel := errors.New("abort tx result")
+	abortedVal, err := WithTxResult(ctx, d, func(tx *sql.Tx) (int64, error) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "rolled_back", 100); err != nil {
+			return 0, err
+		}
+		return 42, sentinel
+	})
+	if !errors.Is(err, sentinel) || abortedVal != 0 {
+		t.Fatalf("WithTxResult rollback = (%d, %v), want (0, %v)", abortedVal, err, sentinel)
+	}
+
+	gotName, found, err = QueryOne(ctx, d.SQL(), `SELECT name FROM tags WHERE id = ?;`, scanName, insertedID)
+	if err != nil || !found || gotName != "alpha" {
+		t.Fatalf("QueryOne found = (%q, %v, %v), want (\"alpha\", true, nil)", gotName, found, err)
+	}
+
+	all, err := QueryAll(ctx, d.SQL(), `SELECT name FROM tags ORDER BY name ASC;`, scanName)
+	if err != nil || !slices.Equal(all, []string{"alpha"}) {
+		t.Fatalf("QueryAll = (%v, %v), want [alpha]", all, err)
+	}
+
+	// IsUniqueErr detects SQLite UNIQUE constraint violations without false positives.
+	_, dupErr := d.SQL().ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "alpha", 200)
+	if !IsUniqueErr(dupErr) {
+		t.Fatalf("IsUniqueErr(%v) = false, want true", dupErr)
+	}
+	if IsUniqueErr(nil) || IsUniqueErr(errors.New("other error")) {
+		t.Fatal("IsUniqueErr returned true for non-unique errors")
+	}
+
+	// Placeholders and PairPlaceholders handle zero, single, and multiple counts.
+	if Placeholders(0) != "" || Placeholders(1) != "?" || Placeholders(3) != "?,?,?" {
+		t.Fatalf("unexpected Placeholders output: %q %q %q", Placeholders(0), Placeholders(1), Placeholders(3))
+	}
+	if PairPlaceholders(0) != "" || PairPlaceholders(1) != "(?,?)" || PairPlaceholders(2) != "(?,?),(?,?)" {
+		t.Fatalf("unexpected PairPlaceholders output: %q %q %q", PairPlaceholders(0), PairPlaceholders(1), PairPlaceholders(2))
 	}
 }
 
