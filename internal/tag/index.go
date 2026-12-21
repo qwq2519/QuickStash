@@ -2,6 +2,7 @@ package tag
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -27,9 +28,7 @@ type index struct {
 	pageTags map[int64]map[int64]struct{}
 }
 
-// ============================================================================
-// Initialization & Full Reload
-// ============================================================================
+// --- Initialization & Full Reload ---
 
 func newIndex() *index {
 	return &index{
@@ -76,9 +75,7 @@ func (idx *index) reset(snap indexSnapshot) {
 	idx.mu.Unlock()
 }
 
-// ============================================================================
-// Post-Commit Mutations
-// ============================================================================
+// --- Post-Commit Mutations ---
 
 // upsertTags inserts or updates tag dictionary entries and re-sorts the cached tag list.
 func (idx *index) upsertTags(tags ...Tag) {
@@ -133,18 +130,30 @@ func (idx *index) unregisterPage(pageID int64) {
 	idx.mu.Unlock()
 }
 
-func (idx *index) setSiteTags(siteID int64, tagIDs []int64) {
-	idx.mu.Lock()
-	idx.sites[siteID] = struct{}{}
-	setIDSet(idx.siteTags, siteID, tagIDs)
-	idx.mu.Unlock()
-}
+// applyEntityTags atomically upserts newly created tags and replaces an entity's
+// direct bindings under a single write lock so readers never see partial state.
+func (idx *index) applyEntityTags(entityType EntityType, entityID, ownerSiteID int64, tags []Tag) {
+	ids := make([]int64, len(tags))
+	for i, t := range tags {
+		ids[i] = t.ID
+	}
 
-func (idx *index) setPageTags(pageID, siteID int64, tagIDs []int64) {
 	idx.mu.Lock()
-	idx.sites[siteID] = struct{}{}
-	idx.pageSite[pageID] = siteID
-	setIDSet(idx.pageTags, pageID, tagIDs)
+	if len(tags) > 0 {
+		for _, t := range tags {
+			idx.tagsByID[t.ID] = t
+		}
+		idx.rebuildSortedLocked()
+	}
+	switch entityType {
+	case EntitySite:
+		idx.sites[entityID] = struct{}{}
+		setIDSet(idx.siteTags, entityID, ids)
+	case EntityPage:
+		idx.sites[ownerSiteID] = struct{}{}
+		idx.pageSite[entityID] = ownerSiteID
+		setIDSet(idx.pageTags, entityID, ids)
+	}
 	idx.mu.Unlock()
 }
 
@@ -160,17 +169,10 @@ func (idx *index) clearEntityTags(entityType EntityType, entityID int64) {
 }
 
 func (idx *index) rebuildSortedLocked() {
-	sorted := make([]Tag, 0, len(idx.tagsByID))
-	for _, t := range idx.tagsByID {
-		sorted = append(sorted, t)
-	}
-	slices.SortFunc(sorted, compareTagsByName)
-	idx.sortedTags = sorted
+	idx.sortedTags = slices.SortedFunc(maps.Values(idx.tagsByID), compareTagsByName)
 }
 
-// ============================================================================
-// Read-Only Queries (Zero SQL)
-// ============================================================================
+// --- Read-Only Queries (Zero SQL) ---
 
 // listTagRefInfos returns all tags in Name-ASC order with dynamically computed
 // direct reference counts (SiteCount, PageCount, RefCount).
@@ -208,17 +210,12 @@ func (idx *index) listTagRefInfos() []TagRefInfo {
 }
 
 // getEntityTags returns an entity's own tags and inherited parent-site tags
-// separately without cross-deduplication.
+// separately without cross-deduplication. Caller validates entityType and entityID.
 func (idx *index) getEntityTags(entityType EntityType, entityID int64) (EntityTags, error) {
-	if _, _, err := validateEntityRef(entityType, entityID); err != nil {
-		return EntityTags{}, err
-	}
-
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	switch entityType {
-	case EntitySite:
+	if entityType == EntitySite {
 		if _, ok := idx.sites[entityID]; !ok {
 			return EntityTags{}, fmt.Errorf("%w: site id=%d", ErrEntityNotFound, entityID)
 		}
@@ -226,20 +223,16 @@ func (idx *index) getEntityTags(entityType EntityType, entityID int64) (EntityTa
 			Own:       idx.resolveSetLocked(idx.siteTags[entityID]),
 			Inherited: []Tag{},
 		}, nil
-
-	case EntityPage:
-		siteID, ok := idx.pageSite[entityID]
-		if !ok {
-			return EntityTags{}, fmt.Errorf("%w: page id=%d", ErrEntityNotFound, entityID)
-		}
-		return EntityTags{
-			Own:       idx.resolveSetLocked(idx.pageTags[entityID]),
-			Inherited: idx.resolveSetLocked(idx.siteTags[siteID]),
-		}, nil
-
-	default:
-		return EntityTags{}, fmt.Errorf("%w: %q", ErrInvalidEntityType, entityType)
 	}
+
+	siteID, ok := idx.pageSite[entityID]
+	if !ok {
+		return EntityTags{}, fmt.Errorf("%w: page id=%d", ErrEntityNotFound, entityID)
+	}
+	return EntityTags{
+		Own:       idx.resolveSetLocked(idx.pageTags[entityID]),
+		Inherited: idx.resolveSetLocked(idx.siteTags[siteID]),
+	}, nil
 }
 
 func (idx *index) siteTagsMap(siteIDs []int64) map[int64][]Tag {
@@ -328,15 +321,14 @@ func (idx *index) resolveSetLocked(set map[int64]struct{}) []Tag {
 	return out
 }
 
-// ============================================================================
-// Small Collection Helpers
-// ============================================================================
+// --- Small Collection Helpers ---
 
 func hasSegmentPrefix(lowerName, lowerQuery string) bool {
-	if !strings.Contains(lowerName, HierarchySeparator) {
+	_, rest, ok := strings.Cut(lowerName, HierarchySeparator)
+	if !ok {
 		return false
 	}
-	for _, seg := range strings.Split(lowerName, HierarchySeparator)[1:] {
+	for seg := range strings.SplitSeq(rest, HierarchySeparator) {
 		if strings.HasPrefix(seg, lowerQuery) {
 			return true
 		}

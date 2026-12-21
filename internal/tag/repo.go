@@ -49,24 +49,13 @@ func newRepo(database *db.DB) *repo {
 	return &repo{db: database}
 }
 
-func resolveEntitySpec(et EntityType, entityID int64) (entityJoinSpec, error) {
+func lookupEntitySpec(et EntityType) (entityJoinSpec, error) {
 	for _, spec := range entityJoinSpecs {
 		if spec.entityType == et {
-			if entityID <= 0 {
-				return entityJoinSpec{}, fmt.Errorf("%w: %d", ErrInvalidEntityID, entityID)
-			}
 			return spec, nil
 		}
 	}
 	return entityJoinSpec{}, fmt.Errorf("%w: %q", ErrInvalidEntityType, et)
-}
-
-func validateEntityRef(et EntityType, entityID int64) (joinTable, entityCol string, err error) {
-	spec, err := resolveEntitySpec(et, entityID)
-	if err != nil {
-		return "", "", err
-	}
-	return spec.joinTable, spec.entityCol, nil
 }
 
 // --- Snapshot ---
@@ -231,9 +220,6 @@ func (r *repo) renameTag(ctx context.Context, exec db.DBTX, id int64, newName st
 }
 
 func (r *repo) mergeTagsTx(ctx context.Context, tx *sql.Tx, sourceID, targetID int64) (Tag, error) {
-	if sourceID == targetID {
-		return Tag{}, ErrSameTag
-	}
 	if _, err := r.getTagByID(ctx, tx, sourceID); err != nil {
 		return Tag{}, err
 	}
@@ -313,7 +299,7 @@ func (r *repo) setEntityTagsTx(
 	names []string,
 	now int64,
 ) ([]Tag, int64, error) {
-	spec, err := resolveEntitySpec(entityType, entityID)
+	spec, err := lookupEntitySpec(entityType)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -353,7 +339,7 @@ func (r *repo) setEntityTagsTx(
 }
 
 func (r *repo) deleteEntityTags(ctx context.Context, exec db.DBTX, entityType EntityType, entityID int64) error {
-	spec, err := resolveEntitySpec(entityType, entityID)
+	spec, err := lookupEntitySpec(entityType)
 	if err != nil {
 		return err
 	}

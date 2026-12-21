@@ -210,11 +210,8 @@ func TestService_TxRollbackAndLifecycleHooks(t *testing.T) {
 	}
 
 	// DeleteEntityTagsTx + UnregisterPage cleans both DB and memory on commit.
-	var onCommit func()
-	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		onCommit, txErr = svc.DeleteEntityTagsTx(ctx, tx, EntityPage, page1)
-		return txErr
+	onCommit, err := db.WithTxResult(ctx, database, func(tx *sql.Tx) (func(), error) {
+		return svc.DeleteEntityTagsTx(ctx, tx, EntityPage, page1)
 	})
 	if err != nil {
 		t.Fatalf("DeleteEntityTagsTx: %v", err)
@@ -230,5 +227,44 @@ func TestService_TxRollbackAndLifecycleHooks(t *testing.T) {
 	svc.UnregisterSite(site1)
 	if _, err := svc.GetEntityTags(EntitySite, site1); !errors.Is(err, ErrEntityNotFound) {
 		t.Fatalf("GetEntityTags after UnregisterSite err = %v, want ErrEntityNotFound", err)
+	}
+}
+
+func TestService_BoundaryValidation(t *testing.T) {
+	ctx := context.Background()
+	database, svc := openTestService(t)
+
+	// Self-merge is rejected upfront at the Service boundary without opening a transaction.
+	if _, err := svc.MergeTags(ctx, 1, 1); !errors.Is(err, ErrSameTag) {
+		t.Fatalf("MergeTags(1, 1) err = %v, want ErrSameTag", err)
+	}
+
+	cases := []struct {
+		name       string
+		entityType EntityType
+		entityID   int64
+		wantErr    error
+	}{
+		{name: "invalid entity type", entityType: EntityType("folder"), entityID: 1, wantErr: ErrInvalidEntityType},
+		{name: "zero entity id", entityType: EntitySite, entityID: 0, wantErr: ErrInvalidEntityID},
+		{name: "negative entity id", entityType: EntityPage, entityID: -5, wantErr: ErrInvalidEntityID},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.GetEntityTags(tc.entityType, tc.entityID); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("GetEntityTags err = %v, want %v", err, tc.wantErr)
+			}
+			if _, err := svc.SetEntityTags(ctx, tc.entityType, tc.entityID, []string{"go"}); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("SetEntityTags err = %v, want %v", err, tc.wantErr)
+			}
+			err := database.WithTx(ctx, func(tx *sql.Tx) error {
+				_, txErr := svc.DeleteEntityTagsTx(ctx, tx, tc.entityType, tc.entityID)
+				return txErr
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("DeleteEntityTagsTx err = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }

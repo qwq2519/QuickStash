@@ -91,6 +91,9 @@ func (s *Service) RenameTag(ctx context.Context, id int64, rawNewName string) (T
 // MergeTags migrates all entity associations from sourceID to targetID in a single
 // transaction, deletes sourceID, and refreshes the in-memory index.
 func (s *Service) MergeTags(ctx context.Context, sourceID, targetID int64) (Tag, error) {
+	if sourceID == targetID {
+		return Tag{}, ErrSameTag
+	}
 	target, err := db.WithTxResult(ctx, s.db, func(tx *sql.Tx) (Tag, error) {
 		return s.repo.mergeTagsTx(ctx, tx, sourceID, targetID)
 	})
@@ -170,23 +173,16 @@ func (s *Service) SetEntityTagsTx(
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := validateEntityTarget(entityType, entityID); err != nil {
+		return nil, nil, err
+	}
 	tags, ownerSiteID, err := s.repo.setEntityTagsTx(ctx, tx, entityType, entityID, names, s.now())
 	if err != nil {
 		return nil, nil, err
 	}
 
 	onCommit := func() {
-		s.idx.upsertTags(tags...)
-		ids := make([]int64, len(tags))
-		for i, t := range tags {
-			ids[i] = t.ID
-		}
-		switch entityType {
-		case EntitySite:
-			s.idx.setSiteTags(entityID, ids)
-		case EntityPage:
-			s.idx.setPageTags(entityID, ownerSiteID, ids)
-		}
+		s.idx.applyEntityTags(entityType, entityID, ownerSiteID, tags)
 	}
 	return tags, onCommit, nil
 }
@@ -199,6 +195,9 @@ func (s *Service) DeleteEntityTagsTx(
 	entityType EntityType,
 	entityID int64,
 ) (func(), error) {
+	if err := validateEntityTarget(entityType, entityID); err != nil {
+		return nil, err
+	}
 	if err := s.repo.deleteEntityTags(ctx, tx, entityType, entityID); err != nil {
 		return nil, err
 	}
@@ -233,6 +232,9 @@ func (s *Service) UnregisterPage(pageID int64) {
 // GetEntityTags returns an entity's direct tags and inherited tags separately without
 // cross-deduplication, served purely from memory.
 func (s *Service) GetEntityTags(entityType EntityType, entityID int64) (EntityTags, error) {
+	if err := validateEntityTarget(entityType, entityID); err != nil {
+		return EntityTags{}, err
+	}
 	return s.idx.getEntityTags(entityType, entityID)
 }
 
@@ -255,4 +257,14 @@ func (s *Service) MatchSites(filter Filter) MatchResult {
 // parent site tags) in memory.
 func (s *Service) MatchPages(filter Filter) MatchResult {
 	return s.idx.matchPages(filter)
+}
+
+func validateEntityTarget(entityType EntityType, entityID int64) error {
+	if !entityType.Valid() {
+		return fmt.Errorf("%w: %q", ErrInvalidEntityType, entityType)
+	}
+	if entityID <= 0 {
+		return fmt.Errorf("%w: %d", ErrInvalidEntityID, entityID)
+	}
+	return nil
 }

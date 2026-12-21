@@ -234,15 +234,6 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 		t.Fatalf("setup merge fixtures: %v", err)
 	}
 
-	// Self-merge must fail with ErrSameTag.
-	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		_, txErr := r.mergeTagsTx(ctx, tx, src.ID, src.ID)
-		return txErr
-	})
-	if !errors.Is(err, ErrSameTag) {
-		t.Fatalf("self merge err = %v, want ErrSameTag", err)
-	}
-
 	// Merge src ("猫") into dst ("猫猫").
 	merged, err := db.WithTxResult(ctx, database, func(tx *sql.Tx) (Tag, error) {
 		return r.mergeTagsTx(ctx, tx, src.ID, dst.ID)

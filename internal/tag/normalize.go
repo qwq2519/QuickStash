@@ -33,8 +33,7 @@ func NormalizeName(raw string) (string, error) {
 		return "", fmt.Errorf("%w: name exceeds %d characters", ErrInvalidName, MaxNameRunes)
 	}
 
-	segments := strings.Split(name, HierarchySeparator)
-	for _, seg := range segments {
+	for seg := range strings.SplitSeq(name, HierarchySeparator) {
 		if seg == "" {
 			return "", fmt.Errorf("%w: %q contains empty hierarchy segment", ErrInvalidName, name)
 		}

@@ -1,6 +1,7 @@
 package tag
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -134,7 +135,7 @@ func TestIndex_MatchSitesAndPages(t *testing.T) {
 		gotSites := idx.matchSites(tf).IDs
 		var wantSites []int64
 		for siteID := range idx.sites {
-			if MatchesTags(setToSlice(idx.siteTags[siteID]), nil, tf) {
+			if MatchesTags(slices.Collect(maps.Keys(idx.siteTags[siteID])), nil, tf) {
 				wantSites = append(wantSites, siteID)
 			}
 		}
@@ -146,7 +147,7 @@ func TestIndex_MatchSitesAndPages(t *testing.T) {
 		gotPages := idx.matchPages(tf).IDs
 		var wantPages []int64
 		for pageID, siteID := range idx.pageSite {
-			if MatchesTags(setToSlice(idx.pageTags[pageID]), setToSlice(idx.siteTags[siteID]), tf) {
+			if MatchesTags(slices.Collect(maps.Keys(idx.pageTags[pageID])), slices.Collect(maps.Keys(idx.siteTags[siteID])), tf) {
 				wantPages = append(wantPages, pageID)
 			}
 		}
@@ -163,12 +164,4 @@ func tagNames(tags []Tag) []string {
 		names[i] = t.Name
 	}
 	return names
-}
-
-func setToSlice(set map[int64]struct{}) []int64 {
-	out := make([]int64, 0, len(set))
-	for id := range set {
-		out = append(out, id)
-	}
-	return out
 }
