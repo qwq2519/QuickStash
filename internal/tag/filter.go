@@ -2,7 +2,7 @@ package tag
 
 import "slices"
 
-// MatchResult holds the in-memory result of filtering a single entity domain (sites or pages).
+// MatchResult holds the in-memory result of filtering a single entity domain.
 // When AllMatched is true, no tag filter was active and IDs is empty.
 type MatchResult struct {
 	AllMatched bool    `json:"allMatched"`
@@ -22,8 +22,9 @@ func MatchesTags(ownTagIDs, inheritedTagIDs []int64, filter Filter) bool {
 	return matchesTagSets(sliceToSet(ownTagIDs), sliceToSet(inheritedTagIDs), nf)
 }
 
-// matchSites evaluates filter against all sites in memory (sites have no inherited tags).
-func (idx *index) matchSites(filter Filter) MatchResult {
+// matchBookmarks evaluates filter across all bookmarks (sites and pages as peers),
+// merging each child bookmark's own tags with its parent's inherited tags.
+func (idx *index) matchBookmarks(filter Filter) MatchResult {
 	nf := normalizeFilter(filter)
 	if nf.empty {
 		return MatchResult{AllMatched: true, IDs: []int64{}}
@@ -34,33 +35,13 @@ func (idx *index) matchSites(filter Filter) MatchResult {
 
 	idx.mu.RLock()
 	matched := []int64{}
-	for siteID := range idx.sites {
-		if matchesTagSets(idx.siteTags[siteID], nil, nf) {
-			matched = append(matched, siteID)
+	for id, parentID := range idx.bookmarkParent {
+		var inherited map[int64]struct{}
+		if parentID > 0 {
+			inherited = idx.bookmarkTags[parentID]
 		}
-	}
-	idx.mu.RUnlock()
-
-	slices.Sort(matched)
-	return MatchResult{AllMatched: false, IDs: matched}
-}
-
-// matchPages evaluates filter against all pages in memory as peers of sites,
-// merging each page's own tags with its parent site's inherited tags.
-func (idx *index) matchPages(filter Filter) MatchResult {
-	nf := normalizeFilter(filter)
-	if nf.empty {
-		return MatchResult{AllMatched: true, IDs: []int64{}}
-	}
-	if nf.impossible {
-		return MatchResult{AllMatched: false, IDs: []int64{}}
-	}
-
-	idx.mu.RLock()
-	matched := []int64{}
-	for pageID, siteID := range idx.pageSite {
-		if matchesTagSets(idx.pageTags[pageID], idx.siteTags[siteID], nf) {
-			matched = append(matched, pageID)
+		if matchesTagSets(idx.bookmarkTags[id], inherited, nf) {
+			matched = append(matched, id)
 		}
 	}
 	idx.mu.RUnlock()

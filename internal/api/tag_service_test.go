@@ -31,8 +31,8 @@ func TestTagService_NilSafety(t *testing.T) {
 				{"Merge", func() error { _, err := tc.svc.Merge(ctx, 1, 2); return err }()},
 				{"Delete", tc.svc.Delete(ctx, 1)},
 				{"PruneUnused", func() error { _, err := tc.svc.PruneUnused(ctx); return err }()},
-				{"SetEntityTags", func() error { _, err := tc.svc.SetEntityTags(ctx, tag.EntitySite, 1, []string{"go"}); return err }()},
-				{"GetEntityTags", func() error { _, err := tc.svc.GetEntityTags(tag.EntitySite, 1); return err }()},
+				{"SetEntityTags", func() error { _, err := tc.svc.SetEntityTags(ctx, tag.EntityBookmark, 1, []string{"go"}); return err }()},
+				{"GetEntityTags", func() error { _, err := tc.svc.GetEntityTags(tag.EntityBookmark, 1); return err }()},
 			}
 			for _, call := range calls {
 				if !errors.Is(call.err, errTagServiceUnavailable) {
@@ -52,11 +52,11 @@ func TestTagService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 	defer database.Close()
 
 	res, err := database.SQL().ExecContext(ctx,
-		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
 		"empty.dev", "https://empty.dev", "Empty", 100, 100,
 	)
 	if err != nil {
-		t.Fatalf("insert site: %v", err)
+		t.Fatalf("insert bookmark: %v", err)
 	}
 	siteID, _ := res.LastInsertId()
 
@@ -89,13 +89,13 @@ func TestTagService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 	}
 	assertJSON("Suggest", suggested, "[]")
 
-	entityTags, err := apiSvc.GetEntityTags(tag.EntitySite, siteID)
+	entityTags, err := apiSvc.GetEntityTags(tag.EntityBookmark, siteID)
 	if err != nil {
 		t.Fatalf("GetEntityTags: %v", err)
 	}
 	assertJSON("GetEntityTags", entityTags, `{"own":[],"inherited":[]}`)
 
-	cleared, err := apiSvc.SetEntityTags(ctx, tag.EntitySite, siteID, []string{})
+	cleared, err := apiSvc.SetEntityTags(ctx, tag.EntityBookmark, siteID, []string{})
 	if err != nil {
 		t.Fatalf("SetEntityTags(empty): %v", err)
 	}
@@ -111,7 +111,7 @@ func TestTagService_EndToEnd(t *testing.T) {
 	defer database.Close()
 
 	res, err := database.SQL().ExecContext(ctx,
-		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
 		"go.dev", "https://go.dev", "Go", 100, 100,
 	)
 	if err != nil {
@@ -120,8 +120,8 @@ func TestTagService_EndToEnd(t *testing.T) {
 	siteID, _ := res.LastInsertId()
 
 	res, err = database.SQL().ExecContext(ctx,
-		`INSERT INTO pages (site_id, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		siteID, "https://go.dev/doc", "Docs", 100, 100,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		siteID, "go.dev", "https://go.dev/doc", "Docs", 100, 100,
 	)
 	if err != nil {
 		t.Fatalf("insert page: %v", err)
@@ -139,14 +139,14 @@ func TestTagService_EndToEnd(t *testing.T) {
 		t.Fatalf("Create = (%+v, %v), want dev::go", created, err)
 	}
 
-	if _, err := apiSvc.SetEntityTags(ctx, tag.EntitySite, siteID, []string{"dev::go", "tools"}); err != nil {
+	if _, err := apiSvc.SetEntityTags(ctx, tag.EntityBookmark, siteID, []string{"dev::go", "tools"}); err != nil {
 		t.Fatalf("SetEntityTags(site): %v", err)
 	}
-	if _, err := apiSvc.SetEntityTags(ctx, tag.EntityPage, pageID, []string{"docs"}); err != nil {
+	if _, err := apiSvc.SetEntityTags(ctx, tag.EntityBookmark, pageID, []string{"docs"}); err != nil {
 		t.Fatalf("SetEntityTags(page): %v", err)
 	}
 
-	pageTags, err := apiSvc.GetEntityTags(tag.EntityPage, pageID)
+	pageTags, err := apiSvc.GetEntityTags(tag.EntityBookmark, pageID)
 	if err != nil || len(pageTags.Own) != 1 || len(pageTags.Inherited) != 2 {
 		t.Fatalf("GetEntityTags(page) = (%+v, %v), want 1 own and 2 inherited", pageTags, err)
 	}

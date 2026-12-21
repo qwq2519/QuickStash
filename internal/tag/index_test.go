@@ -49,7 +49,7 @@ func TestIndex_SuggestTieringAndLimit(t *testing.T) {
 	}
 }
 
-func TestIndex_MatchSitesAndPages(t *testing.T) {
+func TestIndex_MatchBookmarks(t *testing.T) {
 	idx := newIndex()
 	idx.reset(indexSnapshot{
 		tags: []Tag{
@@ -59,23 +59,25 @@ func TestIndex_MatchSitesAndPages(t *testing.T) {
 			{ID: 4, Name: "tool"},
 			{ID: 5, Name: "nsfw"},
 		},
-		siteIDs: []int64{10, 20, 30, 40},
-		siteTagIDs: map[int64][]int64{
-			10: {1, 2},    // dev, go
-			20: {1},       // dev
-			30: {1, 2, 5}, // dev, go, nsfw
-			// site 40 is untagged
-		},
-		pageSite: map[int64]int64{
+		bookmarkParent: map[int64]int64{
+			// Site roots (parentID == 0)
+			10: 0,
+			20: 0,
+			30: 0,
+			40: 0,
+			// Child pages
 			101: 10, // inherits dev, go; own none
 			102: 10, // inherits dev, go; own nsfw (excluded by own NOT!)
 			201: 20, // inherits dev; own go, ui
 			202: 20, // inherits dev; own tool
-			301: 30, // inherits dev, go, nsfw (excluded by site NOT!)
-			401: 40, // untagged site; own dev, go
-			402: 40, // untagged site; own none
+			301: 30, // inherits dev, go, nsfw (excluded by parent NOT!)
+			401: 40, // untagged parent; own dev, go
+			402: 40, // untagged parent; own none
 		},
-		pageTagIDs: map[int64][]int64{
+		bookmarkTagIDs: map[int64][]int64{
+			10:  {1, 2},    // dev, go
+			20:  {1},       // dev
+			30:  {1, 2, 5}, // dev, go, nsfw
 			102: {5},
 			201: {2, 3},
 			202: {4},
@@ -84,11 +86,8 @@ func TestIndex_MatchSitesAndPages(t *testing.T) {
 	})
 
 	// 1. Empty filter -> AllMatched.
-	if res := idx.matchSites(Filter{}); !res.AllMatched || len(res.IDs) != 0 {
-		t.Fatalf("empty matchSites = %+v, want AllMatched=true", res)
-	}
-	if res := idx.matchPages(Filter{}); !res.AllMatched || len(res.IDs) != 0 {
-		t.Fatalf("empty matchPages = %+v, want AllMatched=true", res)
+	if res := idx.matchBookmarks(Filter{}); !res.AllMatched || len(res.IDs) != 0 {
+		t.Fatalf("empty matchBookmarks = %+v, want AllMatched=true", res)
 	}
 
 	// 2. Contradictory filters -> AllMatched=false and empty results.
@@ -96,35 +95,27 @@ func TestIndex_MatchSitesAndPages(t *testing.T) {
 		{All: []int64{1}, Exclude: []int64{1}},
 		{Any: []int64{5}, Exclude: []int64{5}},
 	} {
-		if res := idx.matchSites(f); res.AllMatched || len(res.IDs) != 0 {
-			t.Fatalf("contradictory matchSites %+v = %+v, want empty", f, res)
-		}
-		if res := idx.matchPages(f); res.AllMatched || len(res.IDs) != 0 {
-			t.Fatalf("contradictory matchPages %+v = %+v, want empty", f, res)
+		if res := idx.matchBookmarks(f); res.AllMatched || len(res.IDs) != 0 {
+			t.Fatalf("contradictory matchBookmarks %+v = %+v, want empty", f, res)
 		}
 	}
 
-	// 3. AND [dev(1), go(2)] + NOT [nsfw(5)]:
-	// - sites: only site 10 matches
-	// - pages: 101 (inherited dev+go), 201 (dev inherited + go own), 401 (own dev+go)
+	// 3. AND [dev(1), go(2)] + NOT [nsfw(5)] evaluates sites and pages as peers:
+	// - site root 10
+	// - child pages: 101 (inherited dev+go), 201 (dev inherited + go own), 401 (own dev+go)
 	f := Filter{All: []int64{1, 2}, Exclude: []int64{5}}
-	if gotSites := idx.matchSites(f); gotSites.AllMatched || !slices.Equal(gotSites.IDs, []int64{10}) {
-		t.Fatalf("matchSites = %+v, want [10]", gotSites)
-	}
-	if gotPages := idx.matchPages(f); gotPages.AllMatched || !slices.Equal(gotPages.IDs, []int64{101, 201, 401}) {
-		t.Fatalf("matchPages = %+v, want [101 201 401]", gotPages)
+	if got := idx.matchBookmarks(f); got.AllMatched || !slices.Equal(got.IDs, []int64{10, 101, 201, 401}) {
+		t.Fatalf("matchBookmarks = %+v, want [10 101 201 401]", got)
 	}
 
-	// 4. Exclude-only filter (NOT nsfw(5)) must include untagged site 40 and untagged page 402.
+	// 4. Exclude-only filter (NOT nsfw(5)) includes untagged site 40 and untagged page 402.
 	excl := Filter{Exclude: []int64{5}}
-	if gotSites := idx.matchSites(excl); !slices.Equal(gotSites.IDs, []int64{10, 20, 40}) {
-		t.Fatalf("exclude-only matchSites = %+v, want [10 20 40]", gotSites)
-	}
-	if gotPages := idx.matchPages(excl); !slices.Equal(gotPages.IDs, []int64{101, 201, 202, 401, 402}) {
-		t.Fatalf("exclude-only matchPages = %+v, want [101 201 202 401 402]", gotPages)
+	wantExcl := []int64{10, 20, 40, 101, 201, 202, 401, 402}
+	if got := idx.matchBookmarks(excl); !slices.Equal(got.IDs, wantExcl) {
+		t.Fatalf("exclude-only matchBookmarks = %+v, want %v", got, wantExcl)
 	}
 
-	// 5. Cross-check MatchSites and MatchPages against ground-truth MatchesTags.
+	// 5. Cross-check matchBookmarks against ground-truth MatchesTags.
 	filters := []Filter{
 		{All: []int64{1}},
 		{Any: []int64{3, 4}},
@@ -132,28 +123,20 @@ func TestIndex_MatchSitesAndPages(t *testing.T) {
 		{All: []int64{1, 1, 0, -1}, Any: []int64{3, 5}, Exclude: []int64{5}},
 	}
 	for _, tf := range filters {
-		gotSites := idx.matchSites(tf).IDs
-		var wantSites []int64
-		for siteID := range idx.sites {
-			if MatchesTags(slices.Collect(maps.Keys(idx.siteTags[siteID])), nil, tf) {
-				wantSites = append(wantSites, siteID)
+		got := idx.matchBookmarks(tf).IDs
+		var want []int64
+		for id, parentID := range idx.bookmarkParent {
+			var inherited []int64
+			if parentID > 0 {
+				inherited = slices.Collect(maps.Keys(idx.bookmarkTags[parentID]))
+			}
+			if MatchesTags(slices.Collect(maps.Keys(idx.bookmarkTags[id])), inherited, tf) {
+				want = append(want, id)
 			}
 		}
-		slices.Sort(wantSites)
-		if !slices.Equal(gotSites, wantSites) {
-			t.Fatalf("matchSites(%+v) = %v, want %v", tf, gotSites, wantSites)
-		}
-
-		gotPages := idx.matchPages(tf).IDs
-		var wantPages []int64
-		for pageID, siteID := range idx.pageSite {
-			if MatchesTags(slices.Collect(maps.Keys(idx.pageTags[pageID])), slices.Collect(maps.Keys(idx.siteTags[siteID])), tf) {
-				wantPages = append(wantPages, pageID)
-			}
-		}
-		slices.Sort(wantPages)
-		if !slices.Equal(gotPages, wantPages) {
-			t.Fatalf("matchPages(%+v) = %v, want %v", tf, gotPages, wantPages)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("matchBookmarks(%+v) = %v, want %v", tf, got, want)
 		}
 	}
 }

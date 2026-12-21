@@ -21,8 +21,7 @@ export interface TagRefInfo {
   id: number;
   name: string;
   createdAt: number;
-  siteCount: number;
-  pageCount: number;
+  bookmarkCount: number;
   refCount: number;
 }
 

@@ -57,11 +57,11 @@ func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
 
 	// Insert a row and reopen to ensure migrations are idempotent and data persists across WAL checkpoint.
 	_, err = d.SQL().ExecContext(ctx,
-		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
 		"example.com", "https://example.com", "Example Site", 100, 100,
 	)
 	if err != nil {
-		t.Fatalf("insert site: %v", err)
+		t.Fatalf("insert bookmark: %v", err)
 	}
 	if err := d.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -74,25 +74,52 @@ func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
 	defer reopened.Close()
 
 	var count int
-	if err := reopened.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM sites;").Scan(&count); err != nil {
-		t.Fatalf("count sites: %v", err)
+	if err := reopened.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM bookmarks;").Scan(&count); err != nil {
+		t.Fatalf("count bookmarks: %v", err)
 	}
 	if count != 1 {
-		t.Fatalf("sites count after reopen = %d, want 1", count)
+		t.Fatalf("bookmarks count after reopen = %d, want 1", count)
 	}
 }
 
-func TestSchema_StrictModeRejectsInvalidType(t *testing.T) {
+func TestSchema_StrictModeAndPartialUniqueIndex(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
 
 	// Passing a string into an INTEGER column must fail under STRICT.
 	_, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
 		"strict.test", "https://strict.test", "Strict", "not-an-integer", 100,
 	)
 	if err == nil {
 		t.Fatal("expected STRICT mode error when inserting text into INTEGER column, got nil")
+	}
+
+	// Partial unique index enforces case-insensitive uniqueness only for site roots (parent_id IS NULL).
+	res, err := d.SQL().ExecContext(ctx,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
+		"github.com", "https://github.com", "GitHub", 100, 100,
+	)
+	if err != nil {
+		t.Fatalf("insert site root: %v", err)
+	}
+	siteID, _ := res.LastInsertId()
+
+	if _, err := d.SQL().ExecContext(ctx,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
+		"GITHUB.COM", "https://github.com", "Duplicate Site", 101, 101,
+	); !IsUniqueErr(err) {
+		t.Fatalf("duplicate site root err = %v, want unique constraint error", err)
+	}
+
+	// Child pages sharing the same domain must be permitted.
+	for i := range 2 {
+		if _, err := d.SQL().ExecContext(ctx,
+			`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			siteID, "github.com", "https://github.com/repo", "Repo", 102+i, 102+i,
+		); err != nil {
+			t.Fatalf("insert child page %d: %v", i, err)
+		}
 	}
 }
 
@@ -100,58 +127,59 @@ func TestSchema_FTSTriggersAutoSync(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
 
-	// 1. Insert site & page and verify trigram FTS5 matches both Chinese and English text.
+	// 1. Insert site root & child page and verify trigram FTS5 matches Chinese and English text.
 	res, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO sites (domain, url, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, description, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?, ?)`,
 		"memes.example.com", "https://memes.example.com", "猫咪表情包收集站", "QuickStash demo site", 100, 100,
 	)
 	if err != nil {
-		t.Fatalf("insert site: %v", err)
+		t.Fatalf("insert site root: %v", err)
 	}
 	siteID, _ := res.LastInsertId()
 
 	res, err = d.SQL().ExecContext(ctx,
-		`INSERT INTO pages (site_id, url, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		siteID, "https://memes.example.com/cat/1", "橘猫摊手合集", "可爱搞笑动图", 100, 100,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		siteID, "memes.example.com", "https://memes.example.com/cat/1", "橘猫摊手合集", "可爱搞笑动图", 100, 100,
 	)
 	if err != nil {
-		t.Fatalf("insert page: %v", err)
+		t.Fatalf("insert child page: %v", err)
 	}
 	pageID, _ := res.LastInsertId()
 
-	assertFTSMatchCount(t, d, "sites_fts", "表情包", 1)
-	assertFTSMatchCount(t, d, "sites_fts", "QuickStash", 1)
-	assertFTSMatchCount(t, d, "pages_fts", "橘猫摊手", 1)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "表情包", 1)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "QuickStash", 1)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "橘猫摊手", 1)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "memes.example.com", 2)
 
-	// 2. Update title and verify trigger removes old tokens and indexes new tokens.
+	// 2. Update title/description and verify trigger removes old tokens and indexes new tokens.
 	if _, err := d.SQL().ExecContext(ctx,
-		`UPDATE sites SET title = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE bookmarks SET title = ?, updated_at = ? WHERE id = ?`,
 		"工具导航站点", 200, siteID,
 	); err != nil {
-		t.Fatalf("update site: %v", err)
+		t.Fatalf("update site root: %v", err)
 	}
-	assertFTSMatchCount(t, d, "sites_fts", "表情包", 0)
-	assertFTSMatchCount(t, d, "sites_fts", "工具导航", 1)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "表情包", 0)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "工具导航", 1)
 
 	if _, err := d.SQL().ExecContext(ctx,
-		`UPDATE pages SET description = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE bookmarks SET description = ?, updated_at = ? WHERE id = ?`,
 		"精选壁纸收藏", 200, pageID,
 	); err != nil {
-		t.Fatalf("update page: %v", err)
+		t.Fatalf("update child page: %v", err)
 	}
-	assertFTSMatchCount(t, d, "pages_fts", "可爱搞笑", 0)
-	assertFTSMatchCount(t, d, "pages_fts", "精选壁纸", 1)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "可爱搞笑", 0)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "精选壁纸", 1)
 
 	// 3. Delete rows and verify triggers purge FTS entries.
-	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM pages WHERE id = ?`, pageID); err != nil {
-		t.Fatalf("delete page: %v", err)
+	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, pageID); err != nil {
+		t.Fatalf("delete child page: %v", err)
 	}
-	assertFTSMatchCount(t, d, "pages_fts", "精选壁纸", 0)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "精选壁纸", 0)
 
-	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM sites WHERE id = ?`, siteID); err != nil {
-		t.Fatalf("delete site: %v", err)
+	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, siteID); err != nil {
+		t.Fatalf("delete site root: %v", err)
 	}
-	assertFTSMatchCount(t, d, "sites_fts", "工具导航", 0)
+	assertFTSMatchCount(t, d, "bookmarks_fts", "工具导航", 0)
 
 	// 4. Verify manual FTS rebuild helper succeeds.
 	if err := d.RebuildFTS(ctx); err != nil {

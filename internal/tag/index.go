@@ -9,7 +9,7 @@ import (
 )
 
 // index maintains a lightweight, thread-safe in-memory mirror of the tag dictionary,
-// entity ownership, and direct tag bindings so all tag reads and searches run with zero SQL.
+// bookmark parent links, and direct tag bindings so all tag reads and searches run with zero SQL.
 // Every write method must be called only after the corresponding SQLite transaction commits.
 type index struct {
 	mu sync.RWMutex
@@ -18,26 +18,22 @@ type index struct {
 	tagsByID   map[int64]Tag
 	sortedTags []Tag
 
-	// Entity universe: tracks all existing sites and every page's parent site_id
-	// so untagged entities work accurately in GetEntityTags and NOT-only filters.
-	sites    map[int64]struct{}
-	pageSite map[int64]int64
+	// Entity universe: maps every bookmark ID to its parent ID (0 for site roots)
+	// so untagged bookmarks participate accurately in GetEntityTags and NOT-only filters.
+	bookmarkParent map[int64]int64
 
-	// Direct tag bindings: entityID -> set of tagIDs (only entities with >= 1 tag are stored).
-	siteTags map[int64]map[int64]struct{}
-	pageTags map[int64]map[int64]struct{}
+	// Direct tag bindings: bookmarkID -> set of tagIDs (only bookmarks with >= 1 tag are stored).
+	bookmarkTags map[int64]map[int64]struct{}
 }
 
 // --- Initialization & Full Reload ---
 
 func newIndex() *index {
 	return &index{
-		tagsByID:   make(map[int64]Tag),
-		sortedTags: []Tag{},
-		sites:      make(map[int64]struct{}),
-		pageSite:   make(map[int64]int64),
-		siteTags:   make(map[int64]map[int64]struct{}),
-		pageTags:   make(map[int64]map[int64]struct{}),
+		tagsByID:       make(map[int64]Tag),
+		sortedTags:     []Tag{},
+		bookmarkParent: make(map[int64]int64),
+		bookmarkTags:   make(map[int64]map[int64]struct{}),
 	}
 }
 
@@ -51,27 +47,16 @@ func (idx *index) reset(snap indexSnapshot) {
 		tagsByID[t.ID] = t
 	}
 
-	sites := make(map[int64]struct{}, len(snap.siteIDs))
-	for _, id := range snap.siteIDs {
-		sites[id] = struct{}{}
-	}
+	bookmarkParent := make(map[int64]int64, len(snap.bookmarkParent))
+	maps.Copy(bookmarkParent, snap.bookmarkParent)
 
-	pageSite := make(map[int64]int64, len(snap.pageSite))
-	for pageID, siteID := range snap.pageSite {
-		pageSite[pageID] = siteID
-		sites[siteID] = struct{}{}
-	}
-
-	siteTags := buildIDSetMap(snap.siteTagIDs)
-	pageTags := buildIDSetMap(snap.pageTagIDs)
+	bookmarkTags := buildIDSetMap(snap.bookmarkTagIDs)
 
 	idx.mu.Lock()
 	idx.tagsByID = tagsByID
 	idx.sortedTags = sorted
-	idx.sites = sites
-	idx.pageSite = pageSite
-	idx.siteTags = siteTags
-	idx.pageTags = pageTags
+	idx.bookmarkParent = bookmarkParent
+	idx.bookmarkTags = bookmarkTags
 	idx.mu.Unlock()
 }
 
@@ -90,49 +75,37 @@ func (idx *index) upsertTags(tags ...Tag) {
 	idx.mu.Unlock()
 }
 
-func (idx *index) registerSite(siteID int64) {
-	if siteID <= 0 {
+func (idx *index) registerBookmark(id, parentID int64) {
+	if id <= 0 || parentID < 0 {
 		return
 	}
 	idx.mu.Lock()
-	idx.sites[siteID] = struct{}{}
-	idx.mu.Unlock()
-}
-
-// unregisterSite removes a deleted site, its direct tags, and any cached child pages.
-func (idx *index) unregisterSite(siteID int64) {
-	idx.mu.Lock()
-	delete(idx.sites, siteID)
-	delete(idx.siteTags, siteID)
-	for pageID, ownerSiteID := range idx.pageSite {
-		if ownerSiteID == siteID {
-			delete(idx.pageSite, pageID)
-			delete(idx.pageTags, pageID)
+	idx.bookmarkParent[id] = parentID
+	if parentID > 0 {
+		if _, ok := idx.bookmarkParent[parentID]; !ok {
+			idx.bookmarkParent[parentID] = 0
 		}
 	}
 	idx.mu.Unlock()
 }
 
-func (idx *index) registerPage(pageID, siteID int64) {
-	if pageID <= 0 || siteID <= 0 {
-		return
+// unregisterBookmark removes a deleted bookmark, its direct tags, and any cached children.
+func (idx *index) unregisterBookmark(id int64) {
+	idx.mu.Lock()
+	delete(idx.bookmarkParent, id)
+	delete(idx.bookmarkTags, id)
+	for childID, parentID := range idx.bookmarkParent {
+		if parentID == id {
+			delete(idx.bookmarkParent, childID)
+			delete(idx.bookmarkTags, childID)
+		}
 	}
-	idx.mu.Lock()
-	idx.sites[siteID] = struct{}{}
-	idx.pageSite[pageID] = siteID
-	idx.mu.Unlock()
-}
-
-func (idx *index) unregisterPage(pageID int64) {
-	idx.mu.Lock()
-	delete(idx.pageSite, pageID)
-	delete(idx.pageTags, pageID)
 	idx.mu.Unlock()
 }
 
 // applyEntityTags atomically upserts newly created tags and replaces an entity's
 // direct bindings under a single write lock so readers never see partial state.
-func (idx *index) applyEntityTags(entityType EntityType, entityID, ownerSiteID int64, tags []Tag) {
+func (idx *index) applyEntityTags(entityType EntityType, entityID, parentID int64, tags []Tag) {
 	ids := make([]int64, len(tags))
 	for i, t := range tags {
 		ids[i] = t.ID
@@ -145,25 +118,22 @@ func (idx *index) applyEntityTags(entityType EntityType, entityID, ownerSiteID i
 		}
 		idx.rebuildSortedLocked()
 	}
-	switch entityType {
-	case EntitySite:
-		idx.sites[entityID] = struct{}{}
-		setIDSet(idx.siteTags, entityID, ids)
-	case EntityPage:
-		idx.sites[ownerSiteID] = struct{}{}
-		idx.pageSite[entityID] = ownerSiteID
-		setIDSet(idx.pageTags, entityID, ids)
+	if entityType == EntityBookmark {
+		idx.bookmarkParent[entityID] = parentID
+		if parentID > 0 {
+			if _, ok := idx.bookmarkParent[parentID]; !ok {
+				idx.bookmarkParent[parentID] = 0
+			}
+		}
+		setIDSet(idx.bookmarkTags, entityID, ids)
 	}
 	idx.mu.Unlock()
 }
 
 func (idx *index) clearEntityTags(entityType EntityType, entityID int64) {
 	idx.mu.Lock()
-	switch entityType {
-	case EntitySite:
-		delete(idx.siteTags, entityID)
-	case EntityPage:
-		delete(idx.pageTags, entityID)
+	if entityType == EntityBookmark {
+		delete(idx.bookmarkTags, entityID)
 	}
 	idx.mu.Unlock()
 }
@@ -175,90 +145,66 @@ func (idx *index) rebuildSortedLocked() {
 // --- Read-Only Queries (Zero SQL) ---
 
 // listTagRefInfos returns all tags in Name-ASC order with dynamically computed
-// direct reference counts (SiteCount, PageCount, RefCount).
+// direct reference counts purely from memory.
 func (idx *index) listTagRefInfos() []TagRefInfo {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	siteCounts := make(map[int64]int, len(idx.tagsByID))
-	for _, set := range idx.siteTags {
+	bookmarkCounts := make(map[int64]int, len(idx.tagsByID))
+	for _, set := range idx.bookmarkTags {
 		for tagID := range set {
-			siteCounts[tagID]++
-		}
-	}
-	pageCounts := make(map[int64]int, len(idx.tagsByID))
-	for _, set := range idx.pageTags {
-		for tagID := range set {
-			pageCounts[tagID]++
+			bookmarkCounts[tagID]++
 		}
 	}
 
 	out := make([]TagRefInfo, len(idx.sortedTags))
 	for i, t := range idx.sortedTags {
-		sc := siteCounts[t.ID]
-		pc := pageCounts[t.ID]
+		bc := bookmarkCounts[t.ID]
 		out[i] = TagRefInfo{
-			ID:        t.ID,
-			Name:      t.Name,
-			CreatedAt: t.CreatedAt,
-			SiteCount: sc,
-			PageCount: pc,
-			RefCount:  sc + pc,
+			ID:            t.ID,
+			Name:          t.Name,
+			CreatedAt:     t.CreatedAt,
+			BookmarkCount: bc,
+			RefCount:      bc,
 		}
 	}
 	return out
 }
 
-// getEntityTags returns an entity's own tags and inherited parent-site tags
-// separately without cross-deduplication. Caller validates entityType and entityID.
+// getEntityTags returns an entity's own tags and inherited parent tags separately
+// without cross-deduplication. Caller validates entityType and entityID.
 func (idx *index) getEntityTags(entityType EntityType, entityID int64) (EntityTags, error) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	if entityType == EntitySite {
-		if _, ok := idx.sites[entityID]; !ok {
-			return EntityTags{}, fmt.Errorf("%w: site id=%d", ErrEntityNotFound, entityID)
-		}
-		return EntityTags{
-			Own:       idx.resolveSetLocked(idx.siteTags[entityID]),
-			Inherited: []Tag{},
-		}, nil
-	}
-
-	siteID, ok := idx.pageSite[entityID]
+	parentID, ok := idx.bookmarkParent[entityID]
 	if !ok {
-		return EntityTags{}, fmt.Errorf("%w: page id=%d", ErrEntityNotFound, entityID)
+		return EntityTags{}, fmt.Errorf("%w: %s id=%d", ErrEntityNotFound, entityType, entityID)
+	}
+	return idx.resolveBookmarkTagsLocked(entityID, parentID), nil
+}
+
+func (idx *index) bookmarkTagsBatch(ids []int64) map[int64]EntityTags {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+
+	out := make(map[int64]EntityTags, len(ids))
+	for _, id := range ids {
+		parentID := idx.bookmarkParent[id]
+		out[id] = idx.resolveBookmarkTagsLocked(id, parentID)
+	}
+	return out
+}
+
+func (idx *index) resolveBookmarkTagsLocked(id, parentID int64) EntityTags {
+	inherited := []Tag{}
+	if parentID > 0 {
+		inherited = idx.resolveSetLocked(idx.bookmarkTags[parentID])
 	}
 	return EntityTags{
-		Own:       idx.resolveSetLocked(idx.pageTags[entityID]),
-		Inherited: idx.resolveSetLocked(idx.siteTags[siteID]),
-	}, nil
-}
-
-func (idx *index) siteTagsMap(siteIDs []int64) map[int64][]Tag {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-
-	out := make(map[int64][]Tag, len(siteIDs))
-	for _, siteID := range siteIDs {
-		out[siteID] = idx.resolveSetLocked(idx.siteTags[siteID])
+		Own:       idx.resolveSetLocked(idx.bookmarkTags[id]),
+		Inherited: inherited,
 	}
-	return out
-}
-
-func (idx *index) pageTagsBatch(pageIDs []int64) map[int64]EntityTags {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-
-	out := make(map[int64]EntityTags, len(pageIDs))
-	for _, pageID := range pageIDs {
-		siteID := idx.pageSite[pageID]
-		out[pageID] = EntityTags{
-			Own:       idx.resolveSetLocked(idx.pageTags[pageID]),
-			Inherited: idx.resolveSetLocked(idx.siteTags[siteID]),
-		}
-	}
-	return out
 }
 
 // suggest returns up to limit tags matching query in three priority tiers

@@ -26,7 +26,7 @@ func openTestRepo(t *testing.T) (*db.DB, *repo) {
 func insertTestSite(t *testing.T, database *db.DB, domain string) int64 {
 	t.Helper()
 	res, err := database.SQL().ExecContext(context.Background(),
-		`INSERT INTO sites (domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
 		domain, "https://"+domain, domain, 100, 100,
 	)
 	if err != nil {
@@ -36,11 +36,11 @@ func insertTestSite(t *testing.T, database *db.DB, domain string) int64 {
 	return id
 }
 
-func insertTestPage(t *testing.T, database *db.DB, siteID int64, url string) int64 {
+func insertTestPage(t *testing.T, database *db.DB, parentID int64, domain, url string) int64 {
 	t.Helper()
 	res, err := database.SQL().ExecContext(context.Background(),
-		`INSERT INTO pages (site_id, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		siteID, url, url, 100, 100,
+		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		parentID, domain, url, url, 100, 100,
 	)
 	if err != nil {
 		t.Fatalf("insert test page %q: %v", url, err)
@@ -111,65 +111,67 @@ func TestRepo_EntityBindingsSnapshotAndPrune(t *testing.T) {
 
 	site1 := insertTestSite(t, database, "a.example.com")
 	site2 := insertTestSite(t, database, "b.example.com")
-	page1 := insertTestPage(t, database, site1, "https://a.example.com/1")
-	page2 := insertTestPage(t, database, site1, "https://a.example.com/2")
-	page3 := insertTestPage(t, database, site2, "https://b.example.com/1")
+	page1 := insertTestPage(t, database, site1, "a.example.com", "https://a.example.com/1")
+	page2 := insertTestPage(t, database, site1, "a.example.com", "https://a.example.com/2")
+	page3 := insertTestPage(t, database, site2, "b.example.com", "https://b.example.com/1")
 
 	// Reject nonexistent entity before writing join rows.
 	err := database.WithTx(ctx, func(tx *sql.Tx) error {
-		_, _, txErr := r.setEntityTagsTx(ctx, tx, EntitySite, 9999, []string{"dev"}, 100)
+		_, _, txErr := r.setEntityTagsTx(ctx, tx, EntityBookmark, 9999, []string{"dev"}, 100)
 		return txErr
 	})
 	if !errors.Is(err, ErrEntityNotFound) {
-		t.Fatalf("setEntityTagsTx nonexistent site err = %v, want ErrEntityNotFound", err)
+		t.Fatalf("setEntityTagsTx nonexistent bookmark err = %v, want ErrEntityNotFound", err)
 	}
 
 	if _, err := r.createTag(ctx, database.SQL(), "unused_tag", 100); err != nil {
 		t.Fatalf("create unused_tag: %v", err)
 	}
 
-	var gotPageOwnerSite int64
+	var gotSiteParent, gotPageParent int64
 	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntitySite, site1, []string{"shared", "site_only"}, 100); err != nil {
-			return err
+		var txErr error
+		if _, gotSiteParent, txErr = r.setEntityTagsTx(ctx, tx, EntityBookmark, site1, []string{"shared", "site_only"}, 100); txErr != nil {
+			return txErr
 		}
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntitySite, site2, []string{"shared"}, 100); err != nil {
-			return err
+		if _, _, txErr = r.setEntityTagsTx(ctx, tx, EntityBookmark, site2, []string{"shared"}, 100); txErr != nil {
+			return txErr
 		}
-		var err error
-		if _, gotPageOwnerSite, err = r.setEntityTagsTx(ctx, tx, EntityPage, page1, []string{"shared", "page_only"}, 100); err != nil {
-			return err
+		if _, gotPageParent, txErr = r.setEntityTagsTx(ctx, tx, EntityBookmark, page1, []string{"shared", "page_only"}, 100); txErr != nil {
+			return txErr
 		}
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityPage, page2, []string{"shared"}, 100); err != nil {
-			return err
+		if _, _, txErr = r.setEntityTagsTx(ctx, tx, EntityBookmark, page2, []string{"shared"}, 100); txErr != nil {
+			return txErr
 		}
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityPage, page3, []string{"shared"}, 100); err != nil {
-			return err
+		if _, _, txErr = r.setEntityTagsTx(ctx, tx, EntityBookmark, page3, []string{"shared"}, 100); txErr != nil {
+			return txErr
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("bind tags: %v", err)
 	}
-	if gotPageOwnerSite != site1 {
-		t.Fatalf("setEntityTagsTx page1 ownerSiteID = %d, want %d", gotPageOwnerSite, site1)
+	if gotSiteParent != 0 || gotPageParent != site1 {
+		t.Fatalf("parent IDs = (site1:%d, page1:%d), want (0, %d)", gotSiteParent, gotPageParent, site1)
 	}
 
 	snap, err := r.loadSnapshot(ctx, database.SQL())
 	if err != nil {
 		t.Fatalf("loadSnapshot: %v", err)
 	}
-	if len(snap.tags) != 4 || len(snap.siteIDs) != 2 || len(snap.pageSite) != 3 {
-		t.Fatalf("snapshot sizes = (tags:%d sites:%d pages:%d), want (4, 2, 3)",
-			len(snap.tags), len(snap.siteIDs), len(snap.pageSite))
+	if len(snap.tags) != 4 || len(snap.bookmarkParent) != 5 {
+		t.Fatalf("snapshot sizes = (tags:%d bookmarks:%d), want (4, 5)", len(snap.tags), len(snap.bookmarkParent))
 	}
-	if len(snap.siteTagIDs[site1]) != 2 || len(snap.pageTagIDs[page1]) != 2 {
-		t.Fatalf("snapshot bindings unexpected: site1=%v page1=%v", snap.siteTagIDs[site1], snap.pageTagIDs[page1])
+	if snap.bookmarkParent[site1] != 0 || snap.bookmarkParent[page1] != site1 {
+		t.Fatalf("snapshot parents unexpected: site1=%d page1=%d", snap.bookmarkParent[site1], snap.bookmarkParent[page1])
+	}
+	if len(snap.bookmarkTagIDs[site1]) != 2 || len(snap.bookmarkTagIDs[page1]) != 2 {
+		t.Fatalf("snapshot bindings unexpected: site1=%v page1=%v", snap.bookmarkTagIDs[site1], snap.bookmarkTagIDs[page1])
 	}
 
 	// Removing all bindings from site1 keeps site_only in tags (0-ref retention).
 	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		_, _, txErr := r.setEntityTagsTx(ctx, tx, EntitySite, site1, []string{}, 200)
+		_, _, txErr := r.setEntityTagsTx(ctx, tx, EntityBookmark, site1, []string{}, 200)
 		return txErr
 	})
 	if err != nil {
@@ -200,8 +202,8 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 
 	site1 := insertTestSite(t, database, "s1.example.com")
 	site2 := insertTestSite(t, database, "s2.example.com")
-	page1 := insertTestPage(t, database, site1, "https://s1.example.com/1")
-	page2 := insertTestPage(t, database, site2, "https://s2.example.com/1")
+	page1 := insertTestPage(t, database, site1, "s1.example.com", "https://s1.example.com/1")
+	page2 := insertTestPage(t, database, site2, "s2.example.com", "https://s2.example.com/1")
 
 	src, err := r.createTag(ctx, database.SQL(), "猫", 100)
 	if err != nil {
@@ -213,19 +215,17 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 	}
 
 	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		// site1 has BOTH src and dst (tests overlap deduplication).
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntitySite, site1, []string{"猫", "猫猫"}, 100); err != nil {
+		// site1 and page1 have BOTH src and dst (tests overlap deduplication).
+		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityBookmark, site1, []string{"猫", "猫猫"}, 100); err != nil {
 			return err
 		}
-		// site2 has ONLY src (tests migration to dst).
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntitySite, site2, []string{"猫"}, 100); err != nil {
+		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityBookmark, site2, []string{"猫"}, 100); err != nil {
 			return err
 		}
-		// page1 has BOTH src and dst; page2 has ONLY src.
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityPage, page1, []string{"猫", "猫猫"}, 100); err != nil {
+		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityBookmark, page1, []string{"猫", "猫猫"}, 100); err != nil {
 			return err
 		}
-		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityPage, page2, []string{"猫"}, 100); err != nil {
+		if _, _, err := r.setEntityTagsTx(ctx, tx, EntityBookmark, page2, []string{"猫"}, 100); err != nil {
 			return err
 		}
 		return nil
@@ -252,14 +252,13 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 	if len(snap.tags) != 1 || snap.tags[0].ID != dst.ID {
 		t.Fatalf("tags after merge = %+v, want only dst", snap.tags)
 	}
-	if !slices.Equal(snap.siteTagIDs[site1], []int64{dst.ID}) || !slices.Equal(snap.siteTagIDs[site2], []int64{dst.ID}) {
-		t.Fatalf("siteTagIDs after merge = %+v, want dst on both sites", snap.siteTagIDs)
-	}
-	if !slices.Equal(snap.pageTagIDs[page1], []int64{dst.ID}) || !slices.Equal(snap.pageTagIDs[page2], []int64{dst.ID}) {
-		t.Fatalf("pageTagIDs after merge = %+v, want dst on both pages", snap.pageTagIDs)
+	for _, id := range []int64{site1, site2, page1, page2} {
+		if !slices.Equal(snap.bookmarkTagIDs[id], []int64{dst.ID}) {
+			t.Fatalf("bookmark %d tags after merge = %v, want [%d]", id, snap.bookmarkTagIDs[id], dst.ID)
+		}
 	}
 
-	// Delete dst tag and ensure join tables are completely cleaned up.
+	// Delete dst tag and ensure join table is completely cleaned up.
 	err = database.WithTx(ctx, func(tx *sql.Tx) error {
 		return r.deleteTagTx(ctx, tx, dst.ID)
 	})
@@ -275,11 +274,8 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 		t.Fatalf("delete missing tag err = %v, want ErrNotFound", err)
 	}
 
-	// Verify zero dangling join rows remain.
 	var joinCount int
-	if err := database.SQL().QueryRowContext(ctx,
-		`SELECT (SELECT COUNT(*) FROM site_tags) + (SELECT COUNT(*) FROM page_tags);`,
-	).Scan(&joinCount); err != nil {
+	if err := database.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM bookmark_tags;`).Scan(&joinCount); err != nil {
 		t.Fatalf("count remaining join rows: %v", err)
 	}
 	if joinCount != 0 {
@@ -288,20 +284,20 @@ func TestRepo_MergeAndDeleteTag(t *testing.T) {
 
 	// Verify deleteEntityTags cleans bindings cleanly without requiring a transaction.
 	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		_, _, txErr := r.setEntityTagsTx(ctx, tx, EntityPage, page1, []string{"temp"}, 200)
+		_, _, txErr := r.setEntityTagsTx(ctx, tx, EntityBookmark, page1, []string{"temp"}, 200)
 		return txErr
 	})
 	if err != nil {
 		t.Fatalf("bind temp tag: %v", err)
 	}
-	if err := r.deleteEntityTags(ctx, database.SQL(), EntityPage, page1); err != nil {
+	if err := r.deleteEntityTags(ctx, database.SQL(), EntityBookmark, page1); err != nil {
 		t.Fatalf("deleteEntityTags: %v", err)
 	}
 	snap, err = r.loadSnapshot(ctx, database.SQL())
 	if err != nil {
 		t.Fatalf("loadSnapshot after deleteEntityTags: %v", err)
 	}
-	if len(snap.pageTagIDs[page1]) != 0 {
-		t.Fatalf("page1 tags after deleteEntityTags = %v, want empty", snap.pageTagIDs[page1])
+	if len(snap.bookmarkTagIDs[page1]) != 0 {
+		t.Fatalf("page1 tags after deleteEntityTags = %v, want empty", snap.bookmarkTagIDs[page1])
 	}
 }

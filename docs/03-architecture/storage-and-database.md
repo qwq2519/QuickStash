@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 summary: QuickStash 便携目录结构、SQLite 运行配置、按业务拆分的表结构、Go 内存标签运算与轻指纹重建方案
 ---
 
@@ -49,7 +49,7 @@ QuickStashData/               # 可整体拷贝迁移的便携主目录
 ## 3. 按业务拆分的 SQLite 表结构（单一事实来源）
 
 设计原则：
-- **按业务域拆表**：网站（`sites`）、网页（`pages`）、纯文件附件（`attachments`）、外部媒体目录与文件（`library_roots` / `folders` / `media_files`）各司其职，字段直观无大量 `NULL` 冗余；
+- **按业务域拆表、书签域内统一自引用**：书签（`bookmarks`，用 `parent_id IS NULL` 表示网站根、非空指向所属网站）、纯文件附件（`attachments`，直接关联 `bookmark_id` 无多态 `owner_type`）、外部媒体目录与文件（`library_roots` / `folders` / `media_files`）各司其职，既避免媒体大表混入书签，又让网站与网页在标签、附件、全文检索与状态管理上完全平级；
 - **无外键 + `STRICT` 严格模式**：所有普通表末尾开启 `STRICT`（与 MySQL 类似拦截非法数据类型），不声明 `REFERENCES` 外键，所有删除联动由 Go 事务显式执行；
 - **纯整型自增主键**：不预留 `uuid`，保持索引紧凑；未来若需多端合并，单独提供离线合并工具按域名、归一化 URL 或轻指纹匹配；
 - **高频列平铺 + 多元元信息进 JSON**：媒体高频查询字段（宽高、时长、大小、指纹）保留独立列，图片/视频丰富的扩展元信息（如拍摄 EXIF、AI 绘图参数、主色调、视频编码详情、来源信息等）统一存入 `media_files.meta_json`；
@@ -57,42 +57,34 @@ QuickStashData/               # 可整体拷贝迁移的便携主目录
 
 ```sql
 -- ==========================================
--- 一、网站、网页与纯文件附件（MVP 1）
+-- 一、统一书签（网站 + 网页）与纯文件附件（MVP 1）
 -- ==========================================
 
--- 1. 网站（按归一化域名自动归属，不存在时自动新建）
-CREATE TABLE sites (
+-- 1. 书签（自引用单表：parent_id IS NULL 为网站根，非 NULL 指向所属网站；按归一化域名自动归属/建站）
+CREATE TABLE bookmarks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    domain      TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    url         TEXT NOT NULL,
+    parent_id   INTEGER,                     -- NULL = 网站根（Site），非 NULL = 旗下网页（Page）
+    domain      TEXT NOT NULL COLLATE NOCASE,-- 归一化域名（合并 www. 前缀，保留非默认端口）
+    url         TEXT NOT NULL,               -- 入库前做安全无损规范化
     title       TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
-    favicon_key TEXT NOT NULL DEFAULT '', -- icons/ 下的图标文件名
+    favicon_key TEXT NOT NULL DEFAULT '',    -- icons/ 下的图标文件名
+    status      TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('inbox', 'active', 'archived')),
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 ) STRICT;
 
--- 2. 网页（逻辑归属到对应 site_id，继承网站标签；删除联动由 Go 事务显式处理）
-CREATE TABLE pages (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    site_id        INTEGER NOT NULL,
-    url            TEXT NOT NULL,          -- 入库前做安全无损规范化，不拆两列
-    title          TEXT NOT NULL DEFAULT '',
-    description    TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL DEFAULT 'active'
-                   CHECK (status IN ('inbox', 'active', 'archived')),
-    created_at     INTEGER NOT NULL,
-    updated_at     INTEGER NOT NULL
-) STRICT;
+-- 仅对网站根强制域名大小写不敏感唯一；同域名下允许存在多条子网页
+CREATE UNIQUE INDEX idx_bookmarks_site_domain
+    ON bookmarks(domain) WHERE parent_id IS NULL;
+CREATE INDEX idx_bookmarks_parent_status ON bookmarks(parent_id, status);
+CREATE INDEX idx_bookmarks_url ON bookmarks(url);
 
-CREATE INDEX idx_pages_site_status ON pages(site_id, status);
-CREATE INDEX idx_pages_url ON pages(url);
-
--- 3. 纯文件附件（仅挂载在网站或网页下，不带独立标签；删除宿主时可选连带删除，支持全局孤儿扫描）
+-- 2. 纯文件附件（仅挂载在书签下，不带独立标签；删除宿主时可选连带删除，支持全局孤儿扫描）
 CREATE TABLE attachments (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    owner_type    TEXT NOT NULL CHECK (owner_type IN ('site', 'page')),
-    owner_id      INTEGER NOT NULL,
+    bookmark_id   INTEGER NOT NULL,        -- 直接指向 bookmarks.id，无 owner_type
     rel_path      TEXT NOT NULL UNIQUE,    -- 相对 QuickStashData/ 路径，如 files/2026/12/xxx.pdf
     original_name TEXT NOT NULL,
     mime_type     TEXT NOT NULL DEFAULT '',
@@ -102,7 +94,7 @@ CREATE TABLE attachments (
     created_at    INTEGER NOT NULL
 ) STRICT;
 
-CREATE INDEX idx_attachments_owner ON attachments(owner_type, owner_id);
+CREATE INDEX idx_attachments_bookmark ON attachments(bookmark_id);
 
 -- ==========================================
 -- 二、外部本地媒体/文件库与目录树（MVP 2）
@@ -173,19 +165,12 @@ CREATE TABLE tags (
     created_at INTEGER NOT NULL
 ) STRICT;
 
-CREATE TABLE site_tags (
-    site_id INTEGER NOT NULL,
-    tag_id  INTEGER NOT NULL,
-    PRIMARY KEY (site_id, tag_id)
+CREATE TABLE bookmark_tags (
+    bookmark_id INTEGER NOT NULL,
+    tag_id      INTEGER NOT NULL,
+    PRIMARY KEY (bookmark_id, tag_id)
 ) STRICT;
-CREATE INDEX idx_site_tags_tag ON site_tags(tag_id, site_id);
-
-CREATE TABLE page_tags (
-    page_id INTEGER NOT NULL,
-    tag_id  INTEGER NOT NULL,
-    PRIMARY KEY (page_id, tag_id)
-) STRICT;
-CREATE INDEX idx_page_tags_tag ON page_tags(tag_id, page_id);
+CREATE INDEX idx_bookmark_tags_tag ON bookmark_tags(tag_id, bookmark_id);
 
 CREATE TABLE folder_tags (
     folder_id INTEGER NOT NULL,
@@ -205,14 +190,9 @@ CREATE INDEX idx_media_tags_tag ON media_tags(tag_id, media_id);
 -- 四、按业务域拆分的 FTS5 外部内容全文索引（虚拟表不支持 STRICT）
 -- ==========================================
 
-CREATE VIRTUAL TABLE sites_fts USING fts5(
-    title, description, domain,
-    content='sites', content_rowid='id', tokenize='trigram'
-);
-
-CREATE VIRTUAL TABLE pages_fts USING fts5(
-    title, description, url,
-    content='pages', content_rowid='id', tokenize='trigram'
+CREATE VIRTUAL TABLE bookmarks_fts USING fts5(
+    title, description, domain, url,
+    content='bookmarks', content_rowid='id', tokenize='trigram'
 );
 
 CREATE VIRTUAL TABLE media_files_fts USING fts5(
@@ -228,16 +208,16 @@ CREATE VIRTUAL TABLE media_files_fts USING fts5(
 ### 4.1 中英文混合全文搜索
 - **基础方案（FTS5 `trigram` + 短词降级）**：
   - 查询词按空格拆分：`>= 3` 字符走对应业务域的 `*_fts MATCH ?`（转义 `-`、`:`、`*`、`"` 等 FTS5 特殊符号），`1~2` 字符自动降级为 `LIKE '%词%'`；
-  - 单视图检索（如仅查网页或仅查图库）直接命中单张业务表；跨类型全局检索由 Go 并行或顺序查询 `sites`、`pages`、`media_files` 后在内存合并排序。
+  - 单视图检索（如仅查书签或仅查图库）直接命中单张业务表；跨类型全局检索由 Go 并行或顺序查询 `bookmarks`、`media_files` 后在内存合并排序。
 - **后续优化备选（轻量 CJK Bigram 预分词 + FTS5 `unicode61`）**：
   - 若未来数据达数万条且中文 2 字高频词降级 `LIKE` 出现延迟，可在写入 FTS5 前用纯 Go 对连续中文按 2 字滑窗切分并切换至 `unicode61`，无需更换底层引擎。
 
 ### 4.2 标签交集 / 并集 / 排除与向下继承（Go 全量内存标签索引）
 采用 **Go 全量内存标签索引 + SQLite 平面查询**，不使用复杂的 `WITH RECURSIVE` 递归 SQL、闭包表或动态标签 `JOIN` 拼接，也不落盘额外索引缓存文件（SQLite 始终是唯一事实来源）：
-- **启动全量加载（毫秒级，四位数数据常驻 < 2 MB）**：启动时直接从 SQLite 加载 `tags`、`sites`（仅 ID）、`site_tags`、`pages`（仅 `id -> site_id` 归属）与 `page_tags`（MVP 2 同步扩展 `folders` 目录树、`folder_tags` 与 `media_tags`）至内存索引（受 `sync.RWMutex` 保护，所有写操作仅在数据库提交成功后增量同步或重载）。
+- **启动全量加载（毫秒级，四位数数据常驻 < 2 MB）**：启动时直接从 SQLite 加载 `tags`、`bookmarks`（仅 `id -> parent_id` 归属，`0` 表示网站根）与 `bookmark_tags`（MVP 2 同步扩展 `folders` 目录树、`folder_tags` 与 `media_tags`）至内存索引（受 `sync.RWMutex` 保护，所有写操作仅在数据库提交成功后增量同步或重载）。
 - **查询执行流程**：
-  1. 针对前端传入的 `AND`（必含）、`OR`（任含）、`NOT`（排除）标签条件，直接在 Go 内存中对网站与网页平级求值（网页自动合并**自身标签 ∪ 所属网站继承标签**），亚毫秒级产出各自精确命中的 `siteIDs` 与 `pageIDs`；
-  2. 叠加关键词搜索时，SQLite 仅执行纯文本 FTS5 查询（零标签 `JOIN`），在 Go 中分别对站点与网页取交集并回表加载展示详情，最后在返回前端前按 `site_id` 聚合组装；
+  1. 针对前端传入的 `AND`（必含）、`OR`（任含）、`NOT`（排除）标签条件，直接在 Go 内存中对全部书签（网站与网页平级）统一求值（子网页自动合并**自身标签 ∪ 父节点继承标签**），亚毫秒级产出命中的 `bookmarkIDs`；
+  2. 叠加关键词搜索时，SQLite 仅执行单表 `bookmarks_fts` 查询（零标签 `JOIN`），在 Go 中取交集并回表加载展示详情，最后在返回前端前按父站点聚合组装；
   3. 标签列表与引用计数、输入联想补全、实体自身/继承标签读取全部由内存零 SQL 完成；修改网站或文件夹标签时仅写 1 条关联记录并刷新内存，**零批量写盘**。
 
 ## 5. 轻指纹算法与快速重建 / 认领机制

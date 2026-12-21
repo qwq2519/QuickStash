@@ -1,6 +1,7 @@
 package bookmark
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -8,6 +9,9 @@ import (
 	"strings"
 	"unicode"
 )
+
+// ErrInvalidURL indicates a URL is empty, malformed, or uses a disallowed scheme.
+var ErrInvalidURL = errors.New("invalid url")
 
 // ParsedURL holds the lossless normalized bookmark URL alongside its canonical
 // site domain and default homepage URL used for automatic site attribution.

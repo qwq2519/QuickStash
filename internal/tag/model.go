@@ -21,22 +21,22 @@ var (
 	// ErrInvalidEntityID indicates an entity ID is zero or negative.
 	ErrInvalidEntityID = errors.New("entity id must be positive")
 
-	// ErrEntityNotFound indicates the target site or page does not exist.
+	// ErrEntityNotFound indicates the target entity does not exist.
 	ErrEntityNotFound = errors.New("tag target entity not found")
 )
 
-// EntityType identifies which domain table owns a tag association.
-// MVP 1 supports sites and pages; MVP 2 will add folders and media files.
+// EntityType identifies which domain owns a tag association.
+// MVP 1 uses a unified bookmark domain (sites and pages share one ID space);
+// MVP 2 will add folders and media files.
 type EntityType string
 
 const (
-	EntitySite EntityType = "site"
-	EntityPage EntityType = "page"
+	EntityBookmark EntityType = "bookmark"
 )
 
 // Valid reports whether e is a supported MVP 1 entity type.
 func (e EntityType) Valid() bool {
-	return e == EntitySite || e == EntityPage
+	return e == EntityBookmark
 }
 
 // Tag represents a single entry in the global tags dictionary.
@@ -47,19 +47,18 @@ type Tag struct {
 }
 
 // TagRefInfo pairs a tag with its direct reference counts across entity domains.
-// RefCount is computed dynamically (SiteCount + PageCount) and never persisted.
+// RefCount is computed dynamically and never persisted.
 type TagRefInfo struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt int64  `json:"createdAt"`
-	SiteCount int    `json:"siteCount"`
-	PageCount int    `json:"pageCount"`
-	RefCount  int    `json:"refCount"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	CreatedAt     int64  `json:"createdAt"`
+	BookmarkCount int    `json:"bookmarkCount"`
+	RefCount      int    `json:"refCount"`
 }
 
 // EntityTags separates tags directly attached to an entity from tags inherited
-// from its parent container (e.g. a page's parent site). Both lists are returned
-// without cross-deduplication so the UI retains full ownership context.
+// from its parent container (e.g. a child bookmark's parent site). Both lists are
+// returned without cross-deduplication so the UI retains full ownership context.
 type EntityTags struct {
 	Own       []Tag `json:"own"`
 	Inherited []Tag `json:"inherited"`

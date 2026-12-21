@@ -1,10 +1,9 @@
--- MVP 1: Managed pure-file attachments mounted under a site or page.
+-- MVP 1: Managed pure-file attachments mounted under any bookmark (site or page).
 -- Attachments do not carry independent tags; rel_path is relative to QuickStashData/.
 
 CREATE TABLE IF NOT EXISTS attachments (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    owner_type    TEXT NOT NULL CHECK (owner_type IN ('site', 'page')),
-    owner_id      INTEGER NOT NULL,
+    bookmark_id   INTEGER NOT NULL,
     rel_path      TEXT NOT NULL UNIQUE,
     original_name TEXT NOT NULL,
     mime_type     TEXT NOT NULL DEFAULT '',
@@ -14,5 +13,5 @@ CREATE TABLE IF NOT EXISTS attachments (
     created_at    INTEGER NOT NULL
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS idx_attachments_owner
-    ON attachments(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_bookmark
+    ON attachments(bookmark_id);

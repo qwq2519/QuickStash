@@ -144,8 +144,7 @@ func (d *DB) SchemaVersion(ctx context.Context) (int, error) {
 func (d *DB) RebuildFTS(ctx context.Context) error {
 	return d.WithTx(ctx, func(tx *sql.Tx) error {
 		stmts := []string{
-			"INSERT INTO sites_fts(sites_fts) VALUES('rebuild');",
-			"INSERT INTO pages_fts(pages_fts) VALUES('rebuild');",
+			"INSERT INTO bookmarks_fts(bookmarks_fts) VALUES('rebuild');",
 		}
 		for _, stmt := range stmts {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {

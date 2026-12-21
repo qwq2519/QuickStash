@@ -1,4 +1,4 @@
--- MVP 1: Unified tag dictionary and per-domain tag join tables.
+-- MVP 1: Unified tag dictionary and bookmark tag join table.
 -- Tag names use SQLite's default BINARY collation (case-sensitive, e.g. "goland" and "Goland"
 -- can coexist) and store flat "::"-delimited multi-level names for frontend tree display.
 
@@ -8,20 +8,11 @@ CREATE TABLE IF NOT EXISTS tags (
     created_at INTEGER NOT NULL
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS site_tags (
-    site_id INTEGER NOT NULL,
-    tag_id  INTEGER NOT NULL,
-    PRIMARY KEY (site_id, tag_id)
+CREATE TABLE IF NOT EXISTS bookmark_tags (
+    bookmark_id INTEGER NOT NULL,
+    tag_id      INTEGER NOT NULL,
+    PRIMARY KEY (bookmark_id, tag_id)
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS idx_site_tags_tag
-    ON site_tags(tag_id, site_id);
-
-CREATE TABLE IF NOT EXISTS page_tags (
-    page_id INTEGER NOT NULL,
-    tag_id  INTEGER NOT NULL,
-    PRIMARY KEY (page_id, tag_id)
-) STRICT;
-
-CREATE INDEX IF NOT EXISTS idx_page_tags_tag
-    ON page_tags(tag_id, page_id);
+CREATE INDEX IF NOT EXISTS idx_bookmark_tags_tag
+    ON bookmark_tags(tag_id, bookmark_id);

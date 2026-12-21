@@ -10,11 +10,9 @@ import (
 
 // indexSnapshot holds the complete SQLite state loaded into the in-memory tag index at startup.
 type indexSnapshot struct {
-	tags       []Tag
-	siteIDs    []int64
-	siteTagIDs map[int64][]int64
-	pageSite   map[int64]int64
-	pageTagIDs map[int64][]int64
+	tags           []Tag
+	bookmarkParent map[int64]int64
+	bookmarkTagIDs map[int64][]int64
 }
 
 type entityJoinSpec struct {
@@ -24,20 +22,14 @@ type entityJoinSpec struct {
 	ownerQuery string
 }
 
-// entityJoinSpecs is the single source of truth for domain join tables and owner lookups.
+// entityJoinSpecs is the single source of truth for domain join tables and parent lookups.
 // Adding a new taggable entity (e.g. folder/media in MVP 2) updates bindings, merge, and delete together.
 var entityJoinSpecs = []entityJoinSpec{
 	{
-		entityType: EntitySite,
-		joinTable:  "site_tags",
-		entityCol:  "site_id",
-		ownerQuery: `SELECT id FROM sites WHERE id = ?;`,
-	},
-	{
-		entityType: EntityPage,
-		joinTable:  "page_tags",
-		entityCol:  "page_id",
-		ownerQuery: `SELECT site_id FROM pages WHERE id = ?;`,
+		entityType: EntityBookmark,
+		joinTable:  "bookmark_tags",
+		entityCol:  "bookmark_id",
+		ownerQuery: `SELECT COALESCE(parent_id, 0) FROM bookmarks WHERE id = ?;`,
 	},
 }
 
@@ -60,35 +52,29 @@ func lookupEntitySpec(et EntityType) (entityJoinSpec, error) {
 
 // --- Snapshot ---
 
-// loadSnapshot reads all tag dictionary entries, entity IDs, page->site ownership,
-// and tag join rows in one pass to hydrate or rebuild the in-memory index.
+// loadSnapshot reads all tag dictionary entries, bookmark parent links, and tag join
+// rows in one pass to hydrate or rebuild the in-memory index.
 func (r *repo) loadSnapshot(ctx context.Context, q db.DBTX) (indexSnapshot, error) {
 	tags, err := r.loadAllTags(ctx, q)
 	if err != nil {
 		return indexSnapshot{}, err
 	}
-	siteIDs, err := r.loadAllSiteIDs(ctx, q)
+	bookmarkParent, err := r.loadAllBookmarkParents(ctx, q)
 	if err != nil {
 		return indexSnapshot{}, err
 	}
-	siteTagIDs, err := r.loadTagPairs(ctx, q, `SELECT site_id, tag_id FROM site_tags ORDER BY site_id ASC, tag_id ASC;`, "site tags")
-	if err != nil {
-		return indexSnapshot{}, err
-	}
-	pageSite, err := r.loadAllPageSites(ctx, q)
-	if err != nil {
-		return indexSnapshot{}, err
-	}
-	pageTagIDs, err := r.loadTagPairs(ctx, q, `SELECT page_id, tag_id FROM page_tags ORDER BY page_id ASC, tag_id ASC;`, "page tags")
+	bookmarkTagIDs, err := r.loadTagPairs(
+		ctx, q,
+		`SELECT bookmark_id, tag_id FROM bookmark_tags ORDER BY bookmark_id ASC, tag_id ASC;`,
+		"bookmark tags",
+	)
 	if err != nil {
 		return indexSnapshot{}, err
 	}
 	return indexSnapshot{
-		tags:       tags,
-		siteIDs:    siteIDs,
-		siteTagIDs: siteTagIDs,
-		pageSite:   pageSite,
-		pageTagIDs: pageTagIDs,
+		tags:           tags,
+		bookmarkParent: bookmarkParent,
+		bookmarkTagIDs: bookmarkTagIDs,
 	}, nil
 }
 
@@ -100,18 +86,10 @@ func (r *repo) loadAllTags(ctx context.Context, q db.DBTX) ([]Tag, error) {
 	return tags, nil
 }
 
-func (r *repo) loadAllSiteIDs(ctx context.Context, q db.DBTX) ([]int64, error) {
-	ids, err := db.QueryAll(ctx, q, `SELECT id FROM sites ORDER BY id ASC;`, scanInt64)
+func (r *repo) loadAllBookmarkParents(ctx context.Context, q db.DBTX) (map[int64]int64, error) {
+	pairs, err := db.QueryAll(ctx, q, `SELECT id, COALESCE(parent_id, 0) FROM bookmarks ORDER BY id ASC;`, scanIDPair)
 	if err != nil {
-		return nil, fmt.Errorf("load site ids: %w", err)
-	}
-	return ids, nil
-}
-
-func (r *repo) loadAllPageSites(ctx context.Context, q db.DBTX) (map[int64]int64, error) {
-	pairs, err := db.QueryAll(ctx, q, `SELECT id, site_id FROM pages ORDER BY id ASC;`, scanIDPair)
-	if err != nil {
-		return nil, fmt.Errorf("load page site mappings: %w", err)
+		return nil, fmt.Errorf("load bookmark parent mappings: %w", err)
 	}
 	out := make(map[int64]int64, len(pairs))
 	for _, p := range pairs {
@@ -272,8 +250,7 @@ func (r *repo) deleteTagTx(ctx context.Context, tx *sql.Tx, id int64) error {
 func (r *repo) pruneUnusedTags(ctx context.Context, exec db.DBTX) (int64, error) {
 	const stmt = `
 		DELETE FROM tags
-		WHERE NOT EXISTS (SELECT 1 FROM site_tags WHERE site_tags.tag_id = tags.id)
-		  AND NOT EXISTS (SELECT 1 FROM page_tags WHERE page_tags.tag_id = tags.id);`
+		WHERE NOT EXISTS (SELECT 1 FROM bookmark_tags WHERE bookmark_tags.tag_id = tags.id);`
 
 	res, err := exec.ExecContext(ctx, stmt)
 	if err != nil {
@@ -289,8 +266,8 @@ func (r *repo) pruneUnusedTags(ctx context.Context, exec db.DBTX) (int64, error)
 // --- Entity Tag Bindings ---
 
 // setEntityTagsTx verifies owner existence, creates missing tags on demand, replaces
-// direct bindings, and returns the resolved tags plus the owning siteID (for pages,
-// its parent site_id; for sites, entityID itself) so callers can sync memory on commit.
+// direct bindings, and returns the resolved tags plus the parentID (0 for site roots)
+// so callers can sync the in-memory index after commit.
 func (r *repo) setEntityTagsTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -305,7 +282,7 @@ func (r *repo) setEntityTagsTx(
 	}
 
 	// Without SQLite foreign keys, verify the owner exists before writing join rows.
-	ownerSiteID, found, err := db.QueryOne(ctx, tx, spec.ownerQuery, scanInt64, entityID)
+	parentID, found, err := db.QueryOne(ctx, tx, spec.ownerQuery, scanInt64, entityID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("check %s id=%d existence: %w", entityType, entityID, err)
 	}
@@ -335,7 +312,7 @@ func (r *repo) setEntityTagsTx(
 			return nil, 0, fmt.Errorf("batch bind tags to %s %d: %w", entityType, entityID, err)
 		}
 	}
-	return tags, ownerSiteID, nil
+	return tags, parentID, nil
 }
 
 func (r *repo) deleteEntityTags(ctx context.Context, exec db.DBTX, entityType EntityType, entityID int64) error {
