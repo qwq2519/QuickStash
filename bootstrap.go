@@ -147,6 +147,7 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 
 func (a *runtimeApp) registerBindings() {
 	mygo.Bind(
+		api.NewSettingsService(a.paths.ConfigFile),
 		api.NewTagService(a.tags),
 		api.NewBookmarkService(a.bookmarks),
 	)
@@ -169,7 +170,9 @@ func (a *runtimeApp) configureLifecycle() {
 			Height:          640,
 			MinWidth:        480,
 			MinHeight:       360,
-			BackgroundColor: "light-dark(#f6f7f9, #0f1115)", // matches --bg in src/style.css
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  36,
+			BackgroundColor: windowBackgroundColor(a.cfg.UI),
 			StateKey:        "main",
 			URL:             "/",
 		})
@@ -180,6 +183,26 @@ func (a *runtimeApp) configureLifecycle() {
 			}
 		})
 	})
+}
+
+// windowBackgroundColor aligns the native host window backdrop with the active
+// flat-surface CSS tokens so launch never flashes a mismatched background.
+func windowBackgroundColor(ui config.UIConfig) string {
+	light, dark := "#fafdfb", "#18221e" // bamboo default
+	switch ui.Palette {
+	case "paper":
+		light, dark = "#fcfaf4", "#221f19"
+	case "indigo":
+		light, dark = "#ffffff", "#181c25"
+	}
+	switch ui.Theme {
+	case "light":
+		return light
+	case "dark":
+		return dark
+	default:
+		return fmt.Sprintf("light-dark(%s, %s)", light, dark)
+	}
 }
 
 // Close shuts down resources in reverse startup order: cancel background workers,

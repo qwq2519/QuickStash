@@ -1,0 +1,251 @@
+/* Semantic design tokens for QuickStash.
+ * Uses flat hairline separation across all three built-in palettes (bamboo default,
+ * paper, indigo) with alpha-ready overlay tokens reserved for future translucency. */
+
+:root {
+  color-scheme: light dark;
+
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  --radius-tag: 4px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Reserved for future CSS / Windows Vibrancy translucency overlays. */
+  --glass-blur: 18px;
+  --shadow-popover: 0 10px 28px -8px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--qs-border);
+
+  /* Fallback default matches bamboo light (aligned with bootstrap.go). */
+  --qs-canvas: #fafdfb;
+  --qs-surface: #fafdfb;
+  --qs-subtle: #eaf1ed;
+  --qs-hover: #dfeae4;
+  --qs-selected: #d8ede3;
+  --qs-border-subtle: #dbe6e0;
+  --qs-border: #c9d9d0;
+  --qs-border-strong: #b0c6bb;
+  --qs-fg: #1a2823;
+  --qs-fg-secondary: #51665e;
+  --qs-fg-muted: #7f958c;
+  --qs-accent: #2d705c;
+  --qs-accent-hover: #235c4b;
+  --qs-accent-fg: #f7fbf9;
+  --qs-accent-soft: #dcedea;
+  --qs-accent-soft-border: #abd2c6;
+  --qs-accent-soft-fg: #1f5847;
+  --qs-danger: #c24844;
+  --qs-danger-soft: #faeceb;
+  --qs-danger-border: #ecc6c4;
+  --qs-danger-fg: #a33734;
+  --qs-popover: #fafdfb;
+  --qs-surface-alpha: rgba(250, 253, 251, 0.84);
+}
+
+/* Pre-hydration dark fallback before React sets data-resolved-mode. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-resolved-mode]) {
+    --qs-canvas: #18221e;
+    --qs-surface: #18221e;
+    --qs-subtle: #202d28;
+    --qs-hover: #283832;
+    --qs-selected: #1b322a;
+    --qs-border-subtle: #22312b;
+    --qs-border: #2d3f38;
+    --qs-border-strong: #3e544b;
+    --qs-fg: #e4efea;
+    --qs-fg-secondary: #94aca2;
+    --qs-fg-muted: #61786f;
+    --qs-accent: #52a88d;
+    --qs-accent-hover: #64b99e;
+    --qs-accent-fg: #0d1714;
+    --qs-accent-soft: rgba(82, 168, 141, 0.16);
+    --qs-accent-soft-border: rgba(82, 168, 141, 0.36);
+    --qs-accent-soft-fg: #8cd4bc;
+    --qs-danger: #df6b66;
+    --qs-danger-soft: rgba(223, 107, 102, 0.15);
+    --qs-danger-border: rgba(223, 107, 102, 0.35);
+    --qs-danger-fg: #f2a4a0;
+    --qs-popover: #1b2722;
+    --qs-surface-alpha: rgba(24, 34, 30, 0.84);
+    --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--qs-border);
+  }
+}
+
+/* ==========================================================================
+   Palette 1: 青竹素雅 (Bamboo Celadon — Default)
+   ========================================================================== */
+[data-palette="bamboo"][data-resolved-mode="light"] {
+  color-scheme: light;
+  --qs-canvas: #fafdfb;
+  --qs-surface: #fafdfb;
+  --qs-subtle: #eaf1ed;
+  --qs-hover: #dfeae4;
+  --qs-selected: #d8ede3;
+  --qs-border-subtle: #dbe6e0;
+  --qs-border: #c9d9d0;
+  --qs-border-strong: #b0c6bb;
+  --qs-fg: #1a2823;
+  --qs-fg-secondary: #51665e;
+  --qs-fg-muted: #7f958c;
+  --qs-accent: #2d705c;
+  --qs-accent-hover: #235c4b;
+  --qs-accent-fg: #f7fbf9;
+  --qs-accent-soft: #dcedea;
+  --qs-accent-soft-border: #abd2c6;
+  --qs-accent-soft-fg: #1f5847;
+  --qs-danger: #c24844;
+  --qs-danger-soft: #faeceb;
+  --qs-danger-border: #ecc6c4;
+  --qs-danger-fg: #a33734;
+  --qs-popover: #fafdfb;
+  --qs-surface-alpha: rgba(250, 253, 251, 0.84);
+  --shadow-popover: 0 10px 28px -8px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--qs-border);
+}
+
+[data-palette="bamboo"][data-resolved-mode="dark"] {
+  color-scheme: dark;
+  --qs-canvas: #18221e;
+  --qs-surface: #18221e;
+  --qs-subtle: #202d28;
+  --qs-hover: #283832;
+  --qs-selected: #1b322a;
+  --qs-border-subtle: #22312b;
+  --qs-border: #2d3f38;
+  --qs-border-strong: #3e544b;
+  --qs-fg: #e4efea;
+  --qs-fg-secondary: #94aca2;
+  --qs-fg-muted: #61786f;
+  --qs-accent: #52a88d;
+  --qs-accent-hover: #64b99e;
+  --qs-accent-fg: #0d1714;
+  --qs-accent-soft: rgba(82, 168, 141, 0.16);
+  --qs-accent-soft-border: rgba(82, 168, 141, 0.36);
+  --qs-accent-soft-fg: #8cd4bc;
+  --qs-danger: #df6b66;
+  --qs-danger-soft: rgba(223, 107, 102, 0.15);
+  --qs-danger-border: rgba(223, 107, 102, 0.35);
+  --qs-danger-fg: #f2a4a0;
+  --qs-popover: #1b2722;
+  --qs-surface-alpha: rgba(24, 34, 30, 0.84);
+  --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--qs-border);
+}
+
+/* ==========================================================================
+   Palette 2: 素黄宣纸 (Warm Ivory Paper)
+   ========================================================================== */
+[data-palette="paper"][data-resolved-mode="light"] {
+  color-scheme: light;
+  --qs-canvas: #fcfaf4;
+  --qs-surface: #fcfaf4;
+  --qs-subtle: #f1ebde;
+  --qs-hover: #e7dfd0;
+  --qs-selected: #f2e5d0;
+  --qs-border-subtle: #e5decc;
+  --qs-border: #d7ccb6;
+  --qs-border-strong: #c3b599;
+  --qs-fg: #2b251c;
+  --qs-fg-secondary: #6b6050;
+  --qs-fg-muted: #968a77;
+  --qs-accent: #9a6332;
+  --qs-accent-hover: #835227;
+  --qs-accent-fg: #fcfaf4;
+  --qs-accent-soft: #f3e6d5;
+  --qs-accent-soft-border: #dfc3a2;
+  --qs-accent-soft-fg: #7c4d24;
+  --qs-danger: #b84437;
+  --qs-danger-soft: #f9eae7;
+  --qs-danger-border: #eac2bb;
+  --qs-danger-fg: #9c3429;
+  --qs-popover: #fcfaf4;
+  --qs-surface-alpha: rgba(252, 250, 244, 0.86);
+  --shadow-popover: 0 10px 28px -8px rgba(43, 37, 28, 0.14), 0 0 0 1px var(--qs-border);
+}
+
+[data-palette="paper"][data-resolved-mode="dark"] {
+  color-scheme: dark;
+  --qs-canvas: #221f19;
+  --qs-surface: #221f19;
+  --qs-subtle: #2b2720;
+  --qs-hover: #342f26;
+  --qs-selected: #33291d;
+  --qs-border-subtle: #2f2a22;
+  --qs-border: #3c352b;
+  --qs-border-strong: #504639;
+  --qs-fg: #ece5d8;
+  --qs-fg-secondary: #a89d8b;
+  --qs-fg-muted: #766c5d;
+  --qs-accent: #cf9555;
+  --qs-accent-hover: #dca466;
+  --qs-accent-fg: #1b1610;
+  --qs-accent-soft: rgba(207, 149, 85, 0.16);
+  --qs-accent-soft-border: rgba(207, 149, 85, 0.36);
+  --qs-accent-soft-fg: #e6bc8a;
+  --qs-danger: #d96b5c;
+  --qs-danger-soft: rgba(217, 107, 92, 0.15);
+  --qs-danger-border: rgba(217, 107, 92, 0.35);
+  --qs-danger-fg: #f0a397;
+  --qs-popover: #26221c;
+  --qs-surface-alpha: rgba(34, 31, 25, 0.86);
+  --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--qs-border);
+}
+
+/* ==========================================================================
+   Palette 3: 静谧蓝紫 (Slate Indigo)
+   ========================================================================== */
+[data-palette="indigo"][data-resolved-mode="light"] {
+  color-scheme: light;
+  --qs-canvas: #ffffff;
+  --qs-surface: #ffffff;
+  --qs-subtle: #f1f2f6;
+  --qs-hover: #e7e9f1;
+  --qs-selected: #eceeff;
+  --qs-border-subtle: #e6e8f0;
+  --qs-border: #d7dbe6;
+  --qs-border-strong: #c2c8d8;
+  --qs-fg: #16181f;
+  --qs-fg-secondary: #586070;
+  --qs-fg-muted: #8a92a3;
+  --qs-accent: #4f46e5;
+  --qs-accent-hover: #4338ca;
+  --qs-accent-fg: #ffffff;
+  --qs-accent-soft: #eceefe;
+  --qs-accent-soft-border: #c7ccfa;
+  --qs-accent-soft-fg: #3d35c4;
+  --qs-danger: #dc2626;
+  --qs-danger-soft: #fef2f2;
+  --qs-danger-border: #fecaca;
+  --qs-danger-fg: #b91c1c;
+  --qs-popover: #ffffff;
+  --qs-surface-alpha: rgba(255, 255, 255, 0.86);
+  --shadow-popover: 0 10px 28px -8px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--qs-border);
+}
+
+[data-palette="indigo"][data-resolved-mode="dark"] {
+  color-scheme: dark;
+  --qs-canvas: #181c25;
+  --qs-surface: #181c25;
+  --qs-subtle: #202532;
+  --qs-hover: #272d3d;
+  --qs-selected: #1f223d;
+  --qs-border-subtle: #232836;
+  --qs-border: #2e3446;
+  --qs-border-strong: #3f475e;
+  --qs-fg: #eceef4;
+  --qs-fg-secondary: #9ca3b5;
+  --qs-fg-muted: #666e82;
+  --qs-accent: #6366f1;
+  --qs-accent-hover: #7578f5;
+  --qs-accent-fg: #ffffff;
+  --qs-accent-soft: rgba(99, 102, 241, 0.17);
+  --qs-accent-soft-border: rgba(129, 140, 248, 0.36);
+  --qs-accent-soft-fg: #a5b4fc;
+  --qs-danger: #ef4444;
+  --qs-danger-soft: rgba(239, 68, 68, 0.14);
+  --qs-danger-border: rgba(248, 113, 113, 0.34);
+  --qs-danger-fg: #fca5a5;
+  --qs-popover: #1c212c;
+  --qs-surface-alpha: rgba(24, 28, 37, 0.86);
+  --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--qs-border);
+}

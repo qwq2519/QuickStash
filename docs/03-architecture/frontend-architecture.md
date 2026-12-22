@@ -1,7 +1,7 @@
 ---
 status: active
-updated: 2026-12-19
-summary: QuickStash 前端技术栈、状态边界、虚拟滚动与桌面原生化工程约束
+updated: 2026-12-22
+summary: QuickStash 前端技术栈、多主题扁平骨架、融合顶栏、状态边界与虚拟滚动工程约束
 ---
 
 # 前端架构与技术选型
@@ -41,8 +41,13 @@ src/
 └── features/              # 按业务域划分的页面与交互模块（sites/pages、tags、media、settings）
 ```
 
-## 4. 性能与桌面体验工程红线
+## 4. 视觉骨架、多主题与桌面体验工程红线
 
+- **多主题与扁平细线骨架**：
+  - 内置 3 套浅/深双色主题：**青竹素雅（`bamboo`，默认）**、**素黄宣纸（`paper`）**、**静谧蓝紫（`indigo`）**，明暗模式支持 `system`（默认）/ `light` / `dark`，均收敛至设置页切换并经 `SettingsService` 持久化到 `config.toml`（`[ui]` 区块的 `theme` 与 `palette`）。
+  - 统一采用**扁平细线**（1px 细分隔线、低视觉噪音）与**小方角标签（`4px` 圆角）**；颜色 Token 在 `src/styles/tokens.css` 中同时预留半透明叠层变量，便于后续按需引入毛玻璃/Windows 11 `Vibrancy` 材质。
+  - [bootstrap.go](../../bootstrap.go) 启动时根据 `config.toml` 的 `ui.palette` 与 `ui.theme` 同步设置窗口 `BackgroundColor`，避免启动白屏闪烁。
+- **融合式顶栏（`TitleBarHidden`）**：
+  - 窗口采用 `TitleBarStyle: mygo.TitleBarHidden` + `TitleBarHeight: 36`：最左侧 `48px` 导航轨通顶，顶部 `36px` 拖拽栏承载面包屑与标题，右侧通过 `--mygo-titlebar-right` 自动避让 Windows 原生窗口控制按钮。
 - **虚拟化优先**：凡可能超过数百条的列表与图库网格（MVP 2 尤为关键），必须使用虚拟滚动并配合缩略图懒加载（`loading="lazy"` + 视口触发）。
-- **主题无缝衔接**：CSS 颜色变量使用语义化 Token 并响应系统浅色/深色偏好，与 [main.go](../../main.go) 中的窗口底色 `light-dark(...)` 保持一致，避免启动白屏闪烁。
 - **键盘与焦点友好**：弹窗、搜索框、右键菜单与灯箱需保留完整焦点管理与 `Esc` 关闭等桌面常规快捷键习惯，为后续键盘优先（Launcher 化）迭代留好基础。

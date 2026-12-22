@@ -1,0 +1,100 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  --color-canvas: var(--qs-canvas);
+  --color-surface: var(--qs-surface);
+  --color-subtle: var(--qs-subtle);
+  --color-hover: var(--qs-hover);
+  --color-selected: var(--qs-selected);
+  --color-popover: var(--qs-popover);
+
+  --color-border-subtle: var(--qs-border-subtle);
+  --color-border-default: var(--qs-border);
+  --color-border-strong: var(--qs-border-strong);
+
+  --color-fg: var(--qs-fg);
+  --color-fg-secondary: var(--qs-fg-secondary);
+  --color-fg-muted: var(--qs-fg-muted);
+
+  --color-accent: var(--qs-accent);
+  --color-accent-hover: var(--qs-accent-hover);
+  --color-accent-fg: var(--qs-accent-fg);
+  --color-accent-soft: var(--qs-accent-soft);
+  --color-accent-soft-border: var(--qs-accent-soft-border);
+  --color-accent-soft-fg: var(--qs-accent-soft-fg);
+
+  --color-danger: var(--qs-danger);
+  --color-danger-soft: var(--qs-danger-soft);
+  --color-danger-border: var(--qs-danger-border);
+  --color-danger-fg: var(--qs-danger-fg);
+
+  --radius-tag: var(--radius-tag);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--qs-canvas);
+    color: var(--qs-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  [data-selectable="true"] {
+    user-select: text;
+  }
+
+  * {
+    border-color: var(--qs-border-subtle);
+  }
+}
+
+/* Integrated titlebar drag regions for MyGo TitleBarHidden windows. */
+.app-drag {
+  --app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  --app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Reserve clear space for native OS window buttons on Windows / macOS / Linux. */
+.titlebar-safe-pad {
+  padding-left: var(--mygo-titlebar-left, 0px);
+  padding-right: var(--mygo-titlebar-right, 0px);
+}
+
+/* Slim native-feel scrollbars for WebView2 / Chromium. */
+.qs-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.qs-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.qs-scroll::-webkit-scrollbar-thumb {
+  background: var(--qs-border-strong);
+  border-radius: 999px;
+}
+
+.qs-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--qs-fg-muted);
+}

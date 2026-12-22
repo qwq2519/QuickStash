@@ -131,6 +131,11 @@ export interface TagRefInfo {
   refCount: number;
 }
 
+export interface UIConfig {
+  theme: string;
+  palette: string;
+}
+
 export interface URLInspectResult {
   normalizedUrl: string;
   domain: string;
@@ -153,6 +158,17 @@ export interface UpdateBookmarkInput {
 }
 
 // ---- Services ----
+
+/**
+ * SettingsService exposes appearance settings persistence to the frontend via MyGo RPC bindings.
+ * It reads and updates config.toml directly without caching stale config state in memory.
+ */
+export const SettingsService = {
+  /** GetUI reads the active theme mode and color palette from config.toml. */
+  getUI: bind<[], UIConfig>("SettingsService.GetUI", () => []),
+  /** UpdateUI validates and atomically persists the selected theme mode and color palette. */
+  updateUI: bind<[UIConfig], UIConfig>("SettingsService.UpdateUI", (ui: UIConfig) => [ui]),
+} as const;
 
 /**
  * TagService exposes tag dictionary management and entity tagging to the frontend

@@ -11,6 +11,13 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+var (
+	// ErrInvalidTheme is returned when a UI mode is not system, light, or dark.
+	ErrInvalidTheme = errors.New("invalid ui theme mode")
+	// ErrInvalidPalette is returned when a UI color palette is not supported.
+	ErrInvalidPalette = errors.New("invalid ui palette")
+)
+
 const (
 	// DataDirEnvVar overrides the default portable data directory location.
 	DataDirEnvVar = "QUICKSTASH_DATA_DIR"
@@ -42,6 +49,8 @@ type Config struct {
 type UIConfig struct {
 	// Theme is one of "system", "light", or "dark".
 	Theme string `toml:"theme" json:"theme"`
+	// Palette is one of "bamboo", "paper", or "indigo".
+	Palette string `toml:"palette" json:"palette"`
 }
 
 // LogConfig stores local file logging settings under QuickStashData/cache/logs/.
@@ -62,7 +71,8 @@ type ToolsConfig struct {
 func DefaultConfig() Config {
 	return Config{
 		UI: UIConfig{
-			Theme: "system",
+			Theme:   "system",
+			Palette: "bamboo",
 		},
 		Log: LogConfig{
 			Level:         "info",
@@ -237,11 +247,15 @@ func Bootstrap(rootOverride string) (Paths, Config, error) {
 }
 
 func normalizeConfig(cfg *Config) {
-	switch theme := strings.ToLower(strings.TrimSpace(cfg.UI.Theme)); theme {
-	case "light", "dark", "system":
+	if theme, ok := parseTheme(cfg.UI.Theme); ok {
 		cfg.UI.Theme = theme
-	default:
+	} else {
 		cfg.UI.Theme = "system"
+	}
+	if palette, ok := parsePalette(cfg.UI.Palette); ok {
+		cfg.UI.Palette = palette
+	} else {
+		cfg.UI.Palette = "bamboo"
 	}
 	switch level := strings.ToLower(strings.TrimSpace(cfg.Log.Level)); level {
 	case "debug", "info", "warn", "error":
@@ -254,4 +268,48 @@ func normalizeConfig(cfg *Config) {
 	}
 	cfg.Tools.FFmpegPath = strings.TrimSpace(cfg.Tools.FFmpegPath)
 	cfg.Tools.ExternalPlayerPath = strings.TrimSpace(cfg.Tools.ExternalPlayerPath)
+}
+
+func parseTheme(raw string) (string, bool) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "light", "dark", "system":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+func parsePalette(raw string) (string, bool) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "bamboo", "paper", "indigo":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+// UpdateUI validates input, reloads the latest config.toml from disk so manual
+// edits to other sections are preserved, updates [ui], and saves atomically.
+func UpdateUI(path string, input UIConfig) (UIConfig, error) {
+	theme, ok := parseTheme(input.Theme)
+	if !ok {
+		return UIConfig{}, fmt.Errorf("%w: %q", ErrInvalidTheme, input.Theme)
+	}
+	palette, ok := parsePalette(input.Palette)
+	if !ok {
+		return UIConfig{}, fmt.Errorf("%w: %q", ErrInvalidPalette, input.Palette)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		return UIConfig{}, err
+	}
+	cfg.UI = UIConfig{
+		Theme:   theme,
+		Palette: palette,
+	}
+	if err := Save(path, cfg); err != nil {
+		return UIConfig{}, err
+	}
+	return cfg.UI, nil
 }

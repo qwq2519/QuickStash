@@ -75,8 +75,8 @@ func TestBootstrapAndSaveLoad(t *testing.T) {
 	if strings.Contains(string(raw), "\n  ") {
 		t.Fatalf("expected unindented config.toml, got:\n%s", string(raw))
 	}
-	if cfg.UI.Theme != "system" {
-		t.Fatalf("got default theme %q, want %q", cfg.UI.Theme, "system")
+	if cfg.UI.Theme != "system" || cfg.UI.Palette != "bamboo" {
+		t.Fatalf("got default UI config %+v, want theme=system palette=bamboo", cfg.UI)
 	}
 	if cfg.Log.Level != "info" || cfg.Log.RetentionDays != DefaultLogRetentionDays {
 		t.Fatalf("got default log config %+v, want level=info retention=%d", cfg.Log, DefaultLogRetentionDays)
@@ -84,6 +84,7 @@ func TestBootstrapAndSaveLoad(t *testing.T) {
 
 	// Update config, save, and reload.
 	cfg.UI.Theme = "dark"
+	cfg.UI.Palette = "paper"
 	cfg.Log.Level = "debug"
 	cfg.Log.RetentionDays = 14
 	cfg.Tools.FFmpegPath = "/opt/tools/ffmpeg"
@@ -109,5 +110,41 @@ func TestLoad_MissingFileReturnsDefault(t *testing.T) {
 	}
 	if cfg != DefaultConfig() {
 		t.Fatalf("got %+v, want %+v", cfg, DefaultConfig())
+	}
+}
+
+func TestUpdateUI_PreservesOtherFieldsAndValidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	initial := DefaultConfig()
+	initial.Log.Level = "debug"
+	initial.Tools.FFmpegPath = "/custom/ffmpeg"
+	if err := Save(path, initial); err != nil {
+		t.Fatalf("Save initial config: %v", err)
+	}
+
+	updated, err := UpdateUI(path, UIConfig{Theme: "DARK", Palette: "Paper"})
+	if err != nil {
+		t.Fatalf("UpdateUI returned error: %v", err)
+	}
+	if updated.Theme != "dark" || updated.Palette != "paper" {
+		t.Fatalf("updated = %+v, want dark/paper", updated)
+	}
+
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after UpdateUI: %v", err)
+	}
+	if reloaded.UI != updated {
+		t.Fatalf("reloaded.UI = %+v, want %+v", reloaded.UI, updated)
+	}
+	if reloaded.Log.Level != "debug" || reloaded.Tools.FFmpegPath != "/custom/ffmpeg" {
+		t.Fatalf("UpdateUI clobbered non-UI sections: %+v", reloaded)
+	}
+
+	if _, err := UpdateUI(path, UIConfig{Theme: "neon", Palette: "bamboo"}); err == nil {
+		t.Fatal("expected error for invalid theme")
+	}
+	if _, err := UpdateUI(path, UIConfig{Theme: "light", Palette: "unknown"}); err == nil {
+		t.Fatal("expected error for invalid palette")
 	}
 }
