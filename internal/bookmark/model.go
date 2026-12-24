@@ -21,6 +21,9 @@ var (
 	// ErrInvalidParent indicates a target parent is missing, is not a site root, or forms an invalid hierarchy.
 	ErrInvalidParent = errors.New("invalid parent bookmark")
 
+	// ErrNotSite indicates a site-only operation (such as favicon refresh) was invoked on a child page.
+	ErrNotSite = errors.New("bookmark is not a site root")
+
 	// ErrInvalidID indicates a bookmark ID is zero or negative.
 	ErrInvalidID = errors.New("id must be positive")
 
@@ -129,6 +132,14 @@ type FaviconResult struct {
 	Domain        string `json:"domain"`
 	FaviconKey    string `json:"faviconKey"`
 	FetchError    string `json:"fetchError,omitempty"`
+}
+
+// FaviconUpdatedEvent is broadcast after a site favicon fetch completes or fails.
+// On failure, FaviconKey preserves the previously stored key and Error describes the reason.
+type FaviconUpdatedEvent struct {
+	SiteID     int64  `json:"siteId"`
+	FaviconKey string `json:"faviconKey"`
+	Error      string `json:"error,omitempty"`
 }
 
 // --- Cross-Domain Contracts ---

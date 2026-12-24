@@ -36,7 +36,7 @@ func TestBookmarkService_NilSafety(t *testing.T) {
 				{"ListSites", func() error { _, err := tc.svc.ListSites(ctx, bookmark.ListSitesInput{}); return err }()},
 				{"Search", func() error { _, err := tc.svc.Search(ctx, bookmark.SearchInput{}); return err }()},
 				{"FetchPageMeta", func() error { _, err := tc.svc.FetchPageMeta(ctx, "https://go.dev"); return err }()},
-				{"FetchFavicon", func() error { _, err := tc.svc.FetchFavicon(ctx, "https://go.dev"); return err }()},
+				{"RefreshSiteFavicon", tc.svc.RefreshSiteFavicon(ctx, 1)},
 			}
 			for _, call := range calls {
 				if !errors.Is(call.err, errBookmarkServiceUnavailable) {
@@ -136,12 +136,20 @@ func TestBookmarkService_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tag.NewService: %v", err)
 	}
+	iconsDir := t.TempDir()
 	fetcher := bookmark.NewHTMLFetcher(bookmark.FetcherOptions{
-		IconsDir:         t.TempDir(),
+		IconsDir:         iconsDir,
 		HTTPClient:       srv.Client(),
 		IconFallbackURLs: []string{},
 	})
-	bmSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{Fetcher: fetcher})
+	var faviconEvents []bookmark.FaviconUpdatedEvent
+	bmSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
+		Fetcher:  fetcher,
+		IconsDir: iconsDir,
+		OnFaviconUpdated: func(ev bookmark.FaviconUpdatedEvent) {
+			faviconEvents = append(faviconEvents, ev)
+		},
+	})
 	if err != nil {
 		t.Fatalf("bookmark.NewService: %v", err)
 	}
@@ -151,18 +159,13 @@ func TestBookmarkService_EndToEnd(t *testing.T) {
 	if err != nil || meta.Title != "Demo Portal" || meta.FetchError != "" {
 		t.Fatalf("FetchPageMeta = (%+v, %v)", meta, err)
 	}
-	iconRes, err := apiSvc.FetchFavicon(ctx, srv.URL)
-	if err != nil || !strings.HasSuffix(iconRes.FaviconKey, ".svg") || iconRes.FetchError != "" {
-		t.Fatalf("FetchFavicon = (%+v, %v)", iconRes, err)
-	}
 
 	site, err := apiSvc.CreateBookmark(ctx, bookmark.CreateBookmarkInput{
-		URL:        srv.URL,
-		Title:      meta.Title,
-		FaviconKey: iconRes.FaviconKey,
-		Tags:       []string{"portal"},
+		URL:   srv.URL,
+		Title: meta.Title,
+		Tags:  []string{"portal"},
 	})
-	if err != nil || !site.IsSite() {
+	if err != nil || !site.IsSite() || !strings.HasSuffix(site.FaviconKey, ".svg") {
 		t.Fatalf("CreateBookmark site = (%+v, %v)", site, err)
 	}
 
@@ -171,8 +174,18 @@ func TestBookmarkService_EndToEnd(t *testing.T) {
 		Title: "Quick Guide",
 		Tags:  []string{"docs"},
 	})
-	if err != nil || page.ParentID != site.ID {
+	if err != nil || page.ParentID != site.ID || page.FaviconKey != "" || page.Parent == nil || page.Parent.FaviconKey != site.FaviconKey {
 		t.Fatalf("CreateBookmark page = (%+v, %v)", page, err)
+	}
+
+	if err := apiSvc.RefreshSiteFavicon(ctx, page.ID); !errors.Is(err, bookmark.ErrNotSite) {
+		t.Fatalf("RefreshSiteFavicon(page) err = %v, want ErrNotSite", err)
+	}
+	if err := apiSvc.RefreshSiteFavicon(ctx, site.ID); err != nil {
+		t.Fatalf("RefreshSiteFavicon(site): %v", err)
+	}
+	if len(faviconEvents) != 2 || faviconEvents[1].SiteID != site.ID || !strings.HasSuffix(faviconEvents[1].FaviconKey, ".svg") {
+		t.Fatalf("faviconEvents = %+v, want 2 svg events", faviconEvents)
 	}
 
 	if _, err := apiSvc.Update(ctx, bookmark.UpdateBookmarkInput{

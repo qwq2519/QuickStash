@@ -185,22 +185,6 @@ func (s *Service) FetchPageMeta(ctx context.Context, rawURL string) (PageMeta, e
 	return s.fetcher.FetchPageMeta(ctx, parsed)
 }
 
-// FetchFavicon validates rawURL and independently downloads and saves its favicon under icons/.
-func (s *Service) FetchFavicon(ctx context.Context, rawURL string) (FaviconResult, error) {
-	parsed, err := NormalizeURL(rawURL)
-	if err != nil {
-		return FaviconResult{}, err
-	}
-	if s.fetcher == nil {
-		return FaviconResult{
-			NormalizedURL: parsed.NormalizedURL,
-			Domain:        parsed.Domain,
-			FetchError:    "metadata fetcher is not configured",
-		}, nil
-	}
-	return s.fetcher.FetchFavicon(ctx, parsed)
-}
-
 // --- HTML Head Fetching & Streaming Parse ---
 
 type headMetadata struct {

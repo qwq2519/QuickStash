@@ -16,12 +16,6 @@ func TestServiceSearch_PeerTextFallbackAndSpecialChars(t *testing.T) {
 	att := &stubAttachmentHook{counts: map[int64]int{}}
 	svc, _, _ := newTestService(t, ServiceOptions{Attachments: att})
 
-	var tick int64 = 100
-	svc.now = func() int64 {
-		tick += 10
-		return tick
-	}
-
 	goSite, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:         "https://go.dev",
 		Title:       "Go Official",
@@ -121,12 +115,6 @@ func TestServiceSearch_PeerTextFallbackAndSpecialChars(t *testing.T) {
 func TestServiceSearch_MultiTagInheritanceParentScopeAndPagination(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
-
-	var tick int64 = 100
-	svc.now = func() int64 {
-		tick += 10
-		return tick
-	}
 
 	site, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
 		URL:   "https://github.com",

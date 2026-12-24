@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,22 +15,29 @@ import (
 	"quickstash/internal/tag"
 )
 
+// TODO(async-task): remove this request-time timeout cap once create-time favicon
+// fetching runs asynchronously on internal/task off the CreateBookmark request path.
+const siteCreateFaviconTimeout = 4 * time.Second
+
 // ServiceOptions configures optional collaborators for the bookmark Service.
 // Nil fields are valid and gracefully disable optional features until wired.
 type ServiceOptions struct {
-	Attachments AttachmentHook
-	Fetcher     MetaFetcher
+	Attachments      AttachmentHook
+	Fetcher          MetaFetcher
+	IconsDir         string
+	OnFaviconUpdated func(FaviconUpdatedEvent)
 }
 
 // Service orchestrates unified bookmark persistence, automatic domain attribution,
 // tag-index synchronization, and search/metadata workflows.
 type Service struct {
-	db          *db.DB
-	repo        *repo
-	tags        TagStore
-	attachments AttachmentHook
-	fetcher     MetaFetcher
-	now         func() int64
+	db               *db.DB
+	repo             *repo
+	tags             TagStore
+	attachments      AttachmentHook
+	fetcher          MetaFetcher
+	iconsDir         string
+	onFaviconUpdated func(FaviconUpdatedEvent)
 }
 
 // NewService constructs a bookmark Service backed by database and tags.
@@ -40,12 +49,13 @@ func NewService(database *db.DB, tags TagStore, opts ServiceOptions) (*Service, 
 		return nil, errors.New("bookmark service requires a non-nil tag store")
 	}
 	return &Service{
-		db:          database,
-		repo:        newRepo(database),
-		tags:        tags,
-		attachments: opts.Attachments,
-		fetcher:     opts.Fetcher,
-		now:         func() int64 { return time.Now().Unix() },
+		db:               database,
+		repo:             newRepo(database),
+		tags:             tags,
+		attachments:      opts.Attachments,
+		fetcher:          opts.Fetcher,
+		iconsDir:         strings.TrimSpace(opts.IconsDir),
+		onFaviconUpdated: opts.OnFaviconUpdated,
 	}, nil
 }
 
@@ -68,16 +78,17 @@ type URLInspectResult struct {
 // When ParentID == 0, the backend decides automatically from the normalized URL:
 // a bare root URL (no path/query/fragment) creates a site root, whereas a specific page URL
 // auto-attributes to (or auto-creates) its domain's site root and creates a child page.
+// Site favicons are fetched automatically by the backend when a new site root is created.
 type CreateBookmarkInput struct {
 	ParentID    int64    `json:"parentId"`
 	URL         string   `json:"url"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
-	FaviconKey  string   `json:"faviconKey"`
 	Tags        []string `json:"tags"`
 }
 
-// UpdateBookmarkInput updates any bookmark (site root or child page).
+// UpdateBookmarkInput updates a bookmark's metadata, optional parent site attribution,
+// and optional direct tags. Site favicons are managed separately via RefreshSiteFavicon.
 // Leave ParentID 0 to keep the existing parent; set UpdateTags to true to replace direct tags.
 type UpdateBookmarkInput struct {
 	ID          int64    `json:"id"`
@@ -85,7 +96,6 @@ type UpdateBookmarkInput struct {
 	URL         string   `json:"url"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
-	FaviconKey  string   `json:"faviconKey"`
 	UpdateTags  bool     `json:"updateTags"`
 	Tags        []string `json:"tags"`
 }
@@ -154,14 +164,13 @@ func (s *Service) CreateBookmark(ctx context.Context, in CreateBookmarkInput) (B
 }
 
 func (s *Service) createSiteRoot(ctx context.Context, parsed ParsedURL, in CreateBookmarkInput) (BookmarkDetail, error) {
-	now := s.now()
+	now := time.Now().Unix()
 	siteInput := Bookmark{
 		ParentID:    0,
 		Domain:      parsed.Domain,
 		URL:         parsed.NormalizedURL,
 		Title:       cmp.Or(strings.TrimSpace(in.Title), parsed.Domain),
 		Description: strings.TrimSpace(in.Description),
-		FaviconKey:  strings.TrimSpace(in.FaviconKey),
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
@@ -192,11 +201,18 @@ func (s *Service) createSiteRoot(ctx context.Context, parsed ParsedURL, in Creat
 	if tagOnCommit != nil {
 		tagOnCommit()
 	}
+
+	// TODO(async-task): enqueue site favicon fetch onto internal/task after commit
+	// instead of executing synchronously here so CreateBookmark returns immediately.
+	if updatedKey, _ := s.fetchAndPersistSiteFavicon(ctx, created, true); updatedKey != "" {
+		created.FaviconKey = updatedKey
+	}
+
 	return s.buildDetail(created, nil, 0, 0)
 }
 
 func (s *Service) createChildPage(ctx context.Context, parsed ParsedURL, in CreateBookmarkInput) (BookmarkDetail, error) {
-	now := s.now()
+	now := time.Now().Unix()
 	var (
 		site        Bookmark
 		createdSite bool
@@ -218,13 +234,12 @@ func (s *Service) createChildPage(ctx context.Context, parsed ParsedURL, in Crea
 			}
 			if !found {
 				site, txErr = s.repo.create(ctx, tx, Bookmark{
-					ParentID:   0,
-					Domain:     parsed.Domain,
-					URL:        parsed.SiteURL,
-					Title:      parsed.Domain,
-					FaviconKey: strings.TrimSpace(in.FaviconKey),
-					CreatedAt:  now,
-					UpdatedAt:  now,
+					ParentID:  0,
+					Domain:    parsed.Domain,
+					URL:       parsed.SiteURL,
+					Title:     parsed.Domain,
+					CreatedAt: now,
+					UpdatedAt: now,
 				})
 				if txErr != nil {
 					return txErr
@@ -233,13 +248,13 @@ func (s *Service) createChildPage(ctx context.Context, parsed ParsedURL, in Crea
 			}
 		}
 
+		// Child pages never own favicons; UI renders the owning site's favicon via Parent.FaviconKey.
 		createdPage, txErr = s.repo.create(ctx, tx, Bookmark{
 			ParentID:    site.ID,
 			Domain:      parsed.Domain,
 			URL:         parsed.NormalizedURL,
 			Title:       strings.TrimSpace(in.Title),
 			Description: strings.TrimSpace(in.Description),
-			FaviconKey:  strings.TrimSpace(in.FaviconKey),
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		})
@@ -266,6 +281,14 @@ func (s *Service) createChildPage(ctx context.Context, parsed ParsedURL, in Crea
 	s.tags.RegisterBookmark(createdPage.ID, site.ID)
 	if tagOnCommit != nil {
 		tagOnCommit()
+	}
+
+	if createdSite {
+		// TODO(async-task): enqueue auto-created site favicon fetch onto internal/task
+		// after commit instead of executing synchronously here.
+		if updatedKey, _ := s.fetchAndPersistSiteFavicon(ctx, site, true); updatedKey != "" {
+			site.FaviconKey = updatedKey
+		}
 	}
 
 	parentRef := site.Ref()
@@ -353,8 +376,7 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 			URL:         parsed.NormalizedURL,
 			Title:       title,
 			Description: strings.TrimSpace(in.Description),
-			FaviconKey:  strings.TrimSpace(in.FaviconKey),
-			UpdatedAt:   s.now(),
+			UpdatedAt:   time.Now().Unix(),
 		})
 		if txErr != nil {
 			return txErr
@@ -379,6 +401,101 @@ func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkD
 		tagOnCommit()
 	}
 	return s.Get(ctx, updated.ID)
+}
+
+// RefreshSiteFavicon triggers a favicon re-fetch for an existing site root and emits
+// FaviconUpdatedEvent with the outcome (preserving any existing icon on fetch failure).
+// Child pages are rejected with ErrNotSite.
+func (s *Service) RefreshSiteFavicon(ctx context.Context, siteID int64) error {
+	if err := validatePositiveID(siteID); err != nil {
+		return err
+	}
+	item, err := s.repo.getByID(ctx, s.db.SQL(), siteID)
+	if err != nil {
+		return err
+	}
+	if !item.IsSite() {
+		return fmt.Errorf("%w: id=%d", ErrNotSite, siteID)
+	}
+
+	// TODO(async-task): enqueue site favicon refresh onto internal/task (dedup by siteID)
+	// and return immediately; callers already observe completion via FaviconUpdatedEvent.
+	_, err = s.fetchAndPersistSiteFavicon(ctx, item, false)
+	return err
+}
+
+// fetchAndPersistSiteFavicon runs outside any SQLite transaction so network I/O never
+// holds the single database connection. On fetch failure, the previously persisted icon
+// is kept intact and the failure reason is delivered via OnFaviconUpdated.
+func (s *Service) fetchAndPersistSiteFavicon(ctx context.Context, site Bookmark, isCreate bool) (string, error) {
+	if s.fetcher == nil {
+		if !isCreate {
+			s.emitFaviconUpdated(FaviconUpdatedEvent{
+				SiteID:     site.ID,
+				FaviconKey: site.FaviconKey,
+				Error:      "favicon fetcher is not configured",
+			})
+		}
+		return site.FaviconKey, nil
+	}
+
+	parsed, err := NormalizeURL(site.URL)
+	if err != nil {
+		s.emitFaviconUpdated(FaviconUpdatedEvent{
+			SiteID:     site.ID,
+			FaviconKey: site.FaviconKey,
+			Error:      err.Error(),
+		})
+		return site.FaviconKey, nil
+	}
+
+	fetchCtx := ctx
+	var cancel context.CancelFunc
+	if isCreate {
+		fetchCtx, cancel = context.WithTimeout(ctx, siteCreateFaviconTimeout)
+		defer cancel()
+	}
+
+	res, fetchErr := s.fetcher.FetchFavicon(fetchCtx, parsed)
+	if fetchErr != nil || res.FetchError != "" || res.FaviconKey == "" {
+		errMsg := res.FetchError
+		if errMsg == "" && fetchErr != nil {
+			errMsg = fetchErr.Error()
+		}
+		if errMsg == "" {
+			errMsg = "favicon not found"
+		}
+		s.emitFaviconUpdated(FaviconUpdatedEvent{
+			SiteID:     site.ID,
+			FaviconKey: site.FaviconKey,
+			Error:      errMsg,
+		})
+		return site.FaviconKey, nil
+	}
+
+	if err := s.repo.updateFaviconKey(ctx, s.db.SQL(), site.ID, res.FaviconKey, time.Now().Unix()); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "", nil
+		}
+		return site.FaviconKey, err
+	}
+
+	// Best-effort cleanup if the refreshed icon changed file extension (e.g. .ico -> .png).
+	if site.FaviconKey != "" && site.FaviconKey != res.FaviconKey && s.iconsDir != "" {
+		_ = os.Remove(filepath.Join(s.iconsDir, filepath.Base(site.FaviconKey)))
+	}
+
+	s.emitFaviconUpdated(FaviconUpdatedEvent{
+		SiteID:     site.ID,
+		FaviconKey: res.FaviconKey,
+	})
+	return res.FaviconKey, nil
+}
+
+func (s *Service) emitFaviconUpdated(ev FaviconUpdatedEvent) {
+	if s.onFaviconUpdated != nil {
+		s.onFaviconUpdated(ev)
+	}
 }
 
 // Delete removes any bookmark along with its direct tags and optional attachments.

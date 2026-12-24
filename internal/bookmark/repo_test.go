@@ -96,12 +96,25 @@ func TestRepoCRUDAndConstraints(t *testing.T) {
 		t.Fatalf("findByURL miss = (%#v, %v), want non-nil empty slice", miss, err)
 	}
 
-	// Update bookmark fields.
-	site.FaviconKey = "github-v2.png"
+	// Metadata update preserves existing favicon_key while updating title/description/timestamp.
+	site.Title = "GitHub Inc"
+	site.FaviconKey = "should-not-overwrite.png"
 	site.UpdatedAt = 200
 	updated, err := r.update(ctx, q, site)
-	if err != nil || updated.FaviconKey != "github-v2.png" || updated.UpdatedAt != 200 {
+	if err != nil || updated.Title != "GitHub Inc" || updated.FaviconKey != "github.ico" || updated.UpdatedAt != 200 {
 		t.Fatalf("update = (%+v, %v)", updated, err)
+	}
+
+	// Dedicated favicon update changes only favicon_key and updated_at.
+	if err := r.updateFaviconKey(ctx, q, site.ID, "github-v2.png", 250); err != nil {
+		t.Fatalf("updateFaviconKey: %v", err)
+	}
+	reloadedSite, err := r.getByID(ctx, q, site.ID)
+	if err != nil || reloadedSite.FaviconKey != "github-v2.png" || reloadedSite.UpdatedAt != 250 || reloadedSite.Title != "GitHub Inc" {
+		t.Fatalf("reloadedSite after updateFaviconKey = (%+v, %v)", reloadedSite, err)
+	}
+	if err := r.updateFaviconKey(ctx, q, 99999, "missing.png", 250); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("updateFaviconKey missing err = %v, want ErrNotFound", err)
 	}
 
 	// Delete child and verify missing-ID guards.

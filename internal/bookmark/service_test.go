@@ -4,7 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"quickstash/internal/db"
@@ -61,13 +67,12 @@ func TestServiceCreateBookmarkAutoSiteAndExplicitParent(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
 
-	// 1. Subpage URL with ParentID == 0 auto-creates the "github.com" site root,
-	// propagating FaviconKey to the new site root and registering both in the tag index.
+	// 1. Subpage URL with ParentID == 0 auto-creates the "github.com" site root
+	// and registers both in the tag index. Child pages do not own favicons.
 	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:        "https://www.github.com/egoist/mygo?utm_source=test",
-		Title:      "MyGo",
-		FaviconKey: "github1234.png",
-		Tags:       []string{"dev::go", "desktop"},
+		URL:   "https://www.github.com/egoist/mygo?utm_source=test",
+		Title: "MyGo",
+		Tags:  []string{"dev::go", "desktop"},
 	})
 	if err != nil {
 		t.Fatalf("CreateBookmark page1: %v", err)
@@ -75,8 +80,11 @@ func TestServiceCreateBookmarkAutoSiteAndExplicitParent(t *testing.T) {
 	if page1.IsSite() {
 		t.Fatalf("expected child page, got site root: %+v", page1)
 	}
-	if page1.Parent == nil || page1.Parent.Domain != "github.com" || page1.Parent.URL != "https://github.com" || page1.Parent.FaviconKey != "github1234.png" {
-		t.Fatalf("auto-created parent ref = %+v, want github.com with faviconKey", page1.Parent)
+	if page1.Parent == nil || page1.Parent.Domain != "github.com" || page1.Parent.URL != "https://github.com" {
+		t.Fatalf("auto-created parent ref = %+v, want github.com", page1.Parent)
+	}
+	if page1.FaviconKey != "" {
+		t.Fatalf("child page faviconKey = %q, want empty", page1.FaviconKey)
 	}
 	if len(page1.OwnTags) != 2 || len(page1.InheritedTags) != 0 {
 		t.Fatalf("page1 tags = (own=%v, inherited=%v), want 2/0", page1.OwnTags, page1.InheritedTags)
@@ -376,5 +384,138 @@ func TestServiceInspectURL(t *testing.T) {
 	}
 	if _, err := svc.InspectURL(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("InspectURL invalid err = %v, want ErrInvalidURL", err)
+	}
+}
+
+func TestServiceSiteOnlyFaviconCreateUpdateAndRefresh(t *testing.T) {
+	var (
+		fetchMode atomic.Int32 // 0: serve .ico, 1: serve .png, 2: return 500
+		headHits  atomic.Int32
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		headHits.Add(1)
+		switch fetchMode.Load() {
+		case 0:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><link rel="icon" href="/favicon.ico"></head></html>`))
+		case 1:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><link rel="icon" href="/icon.png"></head></html>`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		if fetchMode.Load() == 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/x-icon")
+		_, _ = w.Write(minimalICO)
+	})
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(minimalPNG)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	iconsDir := t.TempDir()
+	fetcher := NewHTMLFetcher(FetcherOptions{
+		IconsDir:         iconsDir,
+		HTTPClient:       srv.Client(),
+		IconFallbackURLs: []string{},
+	})
+
+	var events []FaviconUpdatedEvent
+	ctx := context.Background()
+	svc, _, _ := newTestService(t, ServiceOptions{
+		Fetcher:  fetcher,
+		IconsDir: iconsDir,
+		OnFaviconUpdated: func(ev FaviconUpdatedEvent) {
+			events = append(events, ev)
+		},
+	})
+
+	// 1. Creating a child page on a new domain auto-creates the site root and fetches its favicon once.
+	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
+		URL:   srv.URL + "/article-1",
+		Title: "Article 1",
+	})
+	if err != nil {
+		t.Fatalf("CreateBookmark page1: %v", err)
+	}
+	if page1.FaviconKey != "" {
+		t.Fatalf("child page faviconKey = %q, want empty", page1.FaviconKey)
+	}
+	if page1.Parent == nil || !strings.HasSuffix(page1.Parent.FaviconKey, ".ico") {
+		t.Fatalf("auto-created parent favicon = %+v, want .ico", page1.Parent)
+	}
+	firstKey := page1.Parent.FaviconKey
+	if len(events) != 1 || events[0] != (FaviconUpdatedEvent{SiteID: page1.ParentID, FaviconKey: firstKey}) {
+		t.Fatalf("events after auto-site create = %+v", events)
+	}
+
+	// 2. Adding another page under the existing site must NOT trigger another favicon fetch.
+	hitsBefore := headHits.Load()
+	page2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
+		URL:   srv.URL + "/article-2",
+		Title: "Article 2",
+	})
+	if err != nil {
+		t.Fatalf("CreateBookmark page2: %v", err)
+	}
+	if headHits.Load() != hitsBefore || page2.FaviconKey != "" || page2.Parent.FaviconKey != firstKey {
+		t.Fatalf("second page unexpectedly fetched favicon or dropped parent icon: hits=%d->%d page2=%+v", hitsBefore, headHits.Load(), page2)
+	}
+
+	// 3. Updating site metadata must preserve the persisted favicon_key.
+	updatedSite, err := svc.Update(ctx, UpdateBookmarkInput{
+		ID:          page1.ParentID,
+		URL:         page1.Parent.URL,
+		Title:       "Renamed Site",
+		Description: "Updated description",
+	})
+	if err != nil || updatedSite.FaviconKey != firstKey {
+		t.Fatalf("Update dropped site favicon: (%+v, %v), want %q", updatedSite, err, firstKey)
+	}
+
+	// 4. RefreshSiteFavicon rejects child pages with ErrNotSite.
+	if err := svc.RefreshSiteFavicon(ctx, page1.ID); !errors.Is(err, ErrNotSite) {
+		t.Fatalf("RefreshSiteFavicon(page) err = %v, want ErrNotSite", err)
+	}
+	if err := svc.RefreshSiteFavicon(ctx, 99999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RefreshSiteFavicon(missing) err = %v, want ErrNotFound", err)
+	}
+
+	// 5. RefreshSiteFavicon updates favicon_key, removes stale old-extension icon file, and emits event.
+	fetchMode.Store(1)
+	if err := svc.RefreshSiteFavicon(ctx, page1.ParentID); err != nil {
+		t.Fatalf("RefreshSiteFavicon(png): %v", err)
+	}
+	reloadedSite, err := svc.Get(ctx, page1.ParentID)
+	if err != nil || !strings.HasSuffix(reloadedSite.FaviconKey, ".png") {
+		t.Fatalf("reloaded site after png refresh = (%+v, %v)", reloadedSite, err)
+	}
+	secondKey := reloadedSite.FaviconKey
+	if _, err := os.Stat(filepath.Join(iconsDir, firstKey)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stale icon %q to be removed, stat err = %v", firstKey, err)
+	}
+	if len(events) != 2 || events[1] != (FaviconUpdatedEvent{SiteID: page1.ParentID, FaviconKey: secondKey}) {
+		t.Fatalf("events after refresh success = %+v", events)
+	}
+
+	// 6. On refresh failure, existing icon is preserved and event reports the error.
+	fetchMode.Store(2)
+	if err := svc.RefreshSiteFavicon(ctx, page1.ParentID); err != nil {
+		t.Fatalf("RefreshSiteFavicon(fail) returned unexpected hard error: %v", err)
+	}
+	stillGood, err := svc.Get(ctx, page1.ParentID)
+	if err != nil || stillGood.FaviconKey != secondKey {
+		t.Fatalf("site favicon should be preserved on failed refresh: (%+v, %v)", stillGood, err)
+	}
+	if len(events) != 3 || events[2].SiteID != page1.ParentID || events[2].FaviconKey != secondKey || events[2].Error == "" {
+		t.Fatalf("events after failed refresh = %+v, want preserved key + non-empty error", events)
 	}
 }

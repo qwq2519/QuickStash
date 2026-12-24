@@ -114,7 +114,7 @@ summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏�
 | 平铺/搜索态**单击**某 Page | 命中条目（List） | `全部收藏 / 平铺` | **`Page Detail`**（点击所属网站可直接下钻到该 Site） |
 
 ### 4.1 `Site Detail` 区块（原地编辑）
-1. **头部**：Favicon（悬停或菜单支持调用 `BookmarkService.fetchFavicon` 单独刷新图标）+ 网站标题（内联编辑）+ URL（一键浏览器打开 / 复制）+ 右上角关闭右栏 `[×]`。
+1. **头部**：Favicon（仅网站根拥有图标，悬停或菜单支持调用 `BookmarkService.refreshSiteFavicon` 刷新，结果通过 `bookmark:faviconUpdated` 事件回传）+ 网站标题（内联编辑）+ URL（一键浏览器打开 / 复制）+ 右上角关闭右栏 `[×]`。
 2. **备注/简介**：紧凑多行文本框，失焦或 `Ctrl+Enter` 自动保存并给轻提示。
 3. **网站标签**：展示并原地增删网站自身标签（通过 `TagService.setEntityTags("bookmark", id, names)` 即时更新，支持联想与回车新建），底部一行轻提示“网站标签自动继承给旗下所有网页”。
 4. **网站附件**：纯文件列表（图标 + 原文件名 + 大小 + 备注），支持拖入/点击添加、单击系统打开/预览、单独删除。
@@ -145,10 +145,9 @@ summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏�
        - 若从某网站内点击 `+ 新建网页`，预填该网站为 `parentId`；
        - 若 `parentId == 0 && isRootUrl`：预览「将新建网站 `<domain>`」（同时仍可通过下拉改挂到某个已有网站下）；
        - 若 `parentId == 0 && !isRootUrl`：预览「将归入已有网站 `<domain>`」或「将自动新建网站 `<domain>`」，并允许展开下拉手动指定其他已有网站（传入 `parentId > 0`）。
-2. **非阻塞元信息与图标抓取**：
-   - 调用 `BookmarkService.fetchPageMeta` 自动回填标题与简介；
-   - 按需调用 `BookmarkService.fetchFavicon` 获取图标（若 `existingSite` 已有 `faviconKey` 可优先直接复用，减少重复请求）；
-   - 抓取中显示轻量加载指示；超时、反爬或返回 `fetchError` 仅给非阻塞提示，用户随时可手填标题直接保存。
+2. **非阻塞元信息抓取与站点图标自动归位**：
+   - 调用 `BookmarkService.fetchPageMeta` 自动回填标题与简介；抓取中显示轻量加载指示，超时、反爬或返回 `fetchError` 仅给非阻塞提示，用户随时可手填标题直接保存；
+   - **图标仅归属于网站根（Site）**：前端新建表单无需手动抓图标，新建 Site（或自动建站）时由后端自动抓取并落盘，失败时以首字母徽标兜底，后续可在 Site 详情页通过「刷新图标」重新获取，网页（Page）直接复用所属 Site 的 `parent.faviconKey`。
 3. **一次补齐其余信息**：多标签输入（联想 + 即时新建）、备注，以及后续接入的纯文件附件拖入区。
 4. **提交收尾**：点击「保存」或 `Ctrl+Enter` → 写入成功后自动退出覆盖面板，刷新列表并定位选中新条目（同时在右栏展开其详情）。
 
@@ -206,9 +205,9 @@ summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏�
 | **标签字典与关联** | `List` / `Suggest` / `Create` / `Rename` / `Merge` / `Delete` / `PruneUnused` / `SetEntityTags` / `GetEntityTags` | **已就绪**（已绑定至 `src/mygo.ts` `TagService`） |
 | **书签 CRUD 与站点列表** | `InspectURL` / `CreateBookmark`（自动识别网站根与子网页，支持指定 `parentId`）/ `Get` / `Update` / `Delete` / `ListSites` | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService`） |
 | **组合检索与站内子网页列表** | `Search`（关键词 FTS5 + 1~2 字降级 `LIKE` + 内存 `AND/OR/NOT` 多标签继承匹配 + 可选 `parentId` 站内列表与站内搜索 + 排序分页，批量返回完整 `BookmarkDetail[]`） | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService.search`） |
-| **元信息与图标抓取** | `FetchPageMeta`（标题与简介）与 `FetchFavicon`（三层图标解析并落盘 `icons/`），失败非阻塞返回 `fetchError` | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService`） |
+| **元信息与站点图标抓取** | `FetchPageMeta`（标题与简介）与 `RefreshSiteFavicon(siteID)`（仅网站根拥有图标；新建网站自动触发、详情页支持刷新，通过 `bookmark:faviconUpdated` 事件回传结果，失败保留旧图标） | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService` 与 `events`） |
 | **本地图标与文件预览** | 通过 `mediaBaseURL`（含会话 Token）直连加载 `icons/` 与附件预览 | **待实现**（`internal/mediaserver`；接入前前端以域名首字母徽标兜底） |
-| **系统外部打开** | 在系统默认浏览器打开 URL、调用系统默认程序打开本地附件 | **待实现**（待接入 MyGo / 系统外壳封装方法） |
+| **系统外部打开** | `SystemService.openExternalURL`（白名单校验 `http/https` 后调用系统默认浏览器打开 URL）；本地附件系统打开待附件模块补充 | **外链打开已就绪**（已绑定至 `src/mygo.ts` `SystemService`）；本地附件打开待 `internal/attachment` 补齐 |
 | **纯文件附件管理** | 上传/挂载、列表查询、备注编辑、删除、全局孤儿附件扫描清理 | **表结构与 Hook 已就绪**（`02_attachments.sql` 绑定 `bookmark_id`），待实现 `internal/attachment` 与 RPC 绑定 |
 
 ---

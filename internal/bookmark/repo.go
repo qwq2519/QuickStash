@@ -52,9 +52,11 @@ func (r *repo) create(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 }
 
 func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, error) {
+	// Metadata updates intentionally leave favicon_key untouched so editing site/page
+	// fields never clears a persisted site icon.
 	const stmt = `
 		UPDATE bookmarks
-		SET parent_id = ?, domain = ?, url = ?, title = ?, description = ?, favicon_key = ?, updated_at = ?
+		SET parent_id = ?, domain = ?, url = ?, title = ?, description = ?, updated_at = ?
 		WHERE id = ?;`
 
 	res, err := exec.ExecContext(ctx, stmt,
@@ -63,7 +65,6 @@ func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 		b.URL,
 		b.Title,
 		b.Description,
-		b.FaviconKey,
 		b.UpdatedAt,
 		b.ID,
 	)
@@ -81,6 +82,22 @@ func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 		return Bookmark{}, fmt.Errorf("%w: id=%d", ErrNotFound, b.ID)
 	}
 	return r.getByID(ctx, exec, b.ID)
+}
+
+func (r *repo) updateFaviconKey(ctx context.Context, exec db.DBTX, id int64, faviconKey string, updatedAt int64) error {
+	const stmt = `UPDATE bookmarks SET favicon_key = ?, updated_at = ? WHERE id = ?;`
+	res, err := exec.ExecContext(ctx, stmt, faviconKey, updatedAt, id)
+	if err != nil {
+		return fmt.Errorf("update favicon key id=%d: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated favicon rows id=%d: %w", id, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: id=%d", ErrNotFound, id)
+	}
+	return nil
 }
 
 func (r *repo) delete(ctx context.Context, exec db.DBTX, id int64) error {

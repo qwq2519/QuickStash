@@ -263,15 +263,11 @@ func TestHTMLFetcher_DegradationRejectsInvalidIconNonHTMLAndTimeout(t *testing.T
 	}
 }
 
-func TestService_FetchPageMetaAndFetchFavicon(t *testing.T) {
+func TestService_FetchPageMeta(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(`<html><head><title>Local App</title><link rel="icon" href="/icon.svg"></head></html>`))
-	})
-	mux.HandleFunc("/icon.svg", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/svg+xml")
-		_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -288,17 +284,9 @@ func TestService_FetchPageMetaAndFetchFavicon(t *testing.T) {
 	if _, err := svc.FetchPageMeta(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("FetchPageMeta invalid URL err = %v, want ErrInvalidURL", err)
 	}
-	if _, err := svc.FetchFavicon(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {
-		t.Fatalf("FetchFavicon invalid URL err = %v, want ErrInvalidURL", err)
-	}
 
 	meta, err := svc.FetchPageMeta(ctx, srv.URL)
 	if err != nil || meta.Title != "Local App" || meta.FetchError != "" {
 		t.Fatalf("FetchPageMeta = (%+v, %v)", meta, err)
-	}
-
-	iconRes, err := svc.FetchFavicon(ctx, srv.URL)
-	if err != nil || !strings.HasSuffix(iconRes.FaviconKey, ".svg") || iconRes.FetchError != "" {
-		t.Fatalf("FetchFavicon = (%+v, %v)", iconRes, err)
 	}
 }

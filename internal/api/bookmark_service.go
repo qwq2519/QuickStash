@@ -130,17 +130,17 @@ func (a *BookmarkService) FetchPageMeta(ctx context.Context, rawURL string) (boo
 	return meta, nil
 }
 
-// FetchFavicon independently resolves and saves a favicon under QuickStashData/icons/.
-func (a *BookmarkService) FetchFavicon(ctx context.Context, rawURL string) (bookmark.FaviconResult, error) {
+// RefreshSiteFavicon triggers a site-only favicon re-fetch and broadcasts the result
+// via the bookmark:faviconUpdated event without modifying other bookmark fields.
+func (a *BookmarkService) RefreshSiteFavicon(ctx context.Context, siteID int64) error {
 	if a == nil || a.svc == nil {
-		return bookmark.FaviconResult{}, errBookmarkServiceUnavailable
+		return errBookmarkServiceUnavailable
 	}
-	res, err := a.svc.FetchFavicon(ctx, rawURL)
-	if err != nil {
-		logUnexpectedBookmarkErr("fetch favicon", err, "url", rawURL)
-		return bookmark.FaviconResult{}, err
+	if err := a.svc.RefreshSiteFavicon(ctx, siteID); err != nil {
+		logUnexpectedBookmarkErr("refresh site favicon", err, "site_id", siteID)
+		return err
 	}
-	return res, nil
+	return nil
 }
 
 // logUnexpectedBookmarkErr avoids noisy error logs for expected user-input or domain rejections.
@@ -149,6 +149,7 @@ func logUnexpectedBookmarkErr(op string, err error, attrs ...any) {
 		errors.Is(err, bookmark.ErrSiteAlreadyExists) ||
 		errors.Is(err, bookmark.ErrHasChildren) ||
 		errors.Is(err, bookmark.ErrInvalidParent) ||
+		errors.Is(err, bookmark.ErrNotSite) ||
 		errors.Is(err, bookmark.ErrInvalidID) ||
 		errors.Is(err, bookmark.ErrInvalidURL) ||
 		errors.Is(err, bookmark.ErrInvalidSort) ||
