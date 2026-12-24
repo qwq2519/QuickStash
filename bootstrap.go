@@ -17,6 +17,10 @@ import (
 	"quickstash/internal/tag"
 )
 
+// bookmarkFaviconUpdatedEvent pushes site favicon fetch outcomes to WebView pages.
+// Declared at package level so `mygo generate` includes it in src/mygo.ts.
+var bookmarkFaviconUpdatedEvent = mygo.NewEvent[bookmark.FaviconUpdatedEvent]("bookmark:faviconUpdated")
+
 // runtimeApp owns initialized backend foundations and MyGo window lifecycle state.
 type runtimeApp struct {
 	ctx    context.Context
@@ -132,7 +136,13 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 		IconsDir: paths.IconsDir,
 	})
 	bookmarkSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
-		Fetcher: fetcher,
+		Fetcher:  fetcher,
+		IconsDir: paths.IconsDir,
+		OnFaviconUpdated: func(ev bookmark.FaviconUpdatedEvent) {
+			if err := bookmarkFaviconUpdatedEvent.Broadcast(ev); err != nil {
+				slog.Warn("failed to broadcast bookmark favicon event", "site_id", ev.SiteID, "err", err)
+			}
+		},
 	})
 	if err != nil {
 		slog.Error("failed to initialize bookmark service", "err", err)
@@ -148,6 +158,7 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 func (a *runtimeApp) registerBindings() {
 	mygo.Bind(
 		api.NewSettingsService(a.paths.ConfigFile),
+		api.NewSystemService(mygo.Shell.OpenExternal),
 		api.NewTagService(a.tags),
 		api.NewBookmarkService(a.bookmarks),
 	)
@@ -222,6 +233,8 @@ func (a *runtimeApp) closeResources(emitStopLog bool) error {
 		a.cancel()
 		a.cancel = nil
 	}
+
+	// TODO(async-task): wait for internal/task workers to drain before closing SQLite.
 
 	if a.db != nil {
 		if err := a.db.Close(); err != nil {
