@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-22
+updated: 2026-12-24
 summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏、网站卡片/网页列表分形态浏览、面包屑与右栏联动及无弹窗交互规范
 ---
 
@@ -94,8 +94,9 @@ summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏�
   - 次行/尾部辅信息：域名（仅平铺/检索态）、单行备注摘要、附件数量小图标；
   - 标签胶囊：实底展示**自身标签**，浅色/虚线展示命中的**继承标签**（避免用户疑惑为何被标签筛选命中）；
   - 悬停右侧快捷动作：`↗` 浏览器打开、`📋` 复制链接。
-- **视图联动与手动覆盖**：
-  - 默认停留在「按网站分组（Grid）」；当输入搜索词或添加标签筛选时，自动优先切至「平铺列表（List）」通过 `BookmarkService.search` 直出命中结果，清空条件后恢复分组视图；用户也可随时手动切换。
+- **视图联动与作用域**：
+  - **顶层分组态**：默认停留在「按网站分组（Grid）」；输入搜索词或添加标签筛选时，自动优先切至「平铺列表（List）」通过 `BookmarkService.search` 直出全库命中结果，清空条件后恢复分组视图；用户也可随时手动切换。
+  - **网站下钻态**：已进入具体网站后输入搜索词或点选标签，默认保持在**当前网站内筛选**（`BookmarkService.search` 传入 `parentId`），并在筛选条或空态旁提供一键「在全部收藏中搜索」切换为全库平铺结果。
 
 ---
 
@@ -203,8 +204,8 @@ summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏�
 | :--- | :--- | :--- |
 | **外观主题持久化** | `GetUI` / `UpdateUI`（读写 `config.toml` 中 `theme` 与 `palette`） | **已就绪**（已绑定至 `src/mygo.ts` `SettingsService`） |
 | **标签字典与关联** | `List` / `Suggest` / `Create` / `Rename` / `Merge` / `Delete` / `PruneUnused` / `SetEntityTags` / `GetEntityTags` | **已就绪**（已绑定至 `src/mygo.ts` `TagService`） |
-| **书签 CRUD 与列表** | `InspectURL` / `CreateBookmark`（自动识别网站根与子网页，支持指定 `parentId`）/ `Get` / `Update` / `Delete` / `ListSites` / `ListChildren` | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService`） |
-| **组合检索与平铺查询** | `Search`（关键词 FTS5 + 1~2 字降级 `LIKE` + 内存 `AND/OR/NOT` 多标签继承匹配 + 可选 `parentId` 站内搜索 + 排序分页，批量返回完整 `BookmarkDetail[]`） | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService.search`） |
+| **书签 CRUD 与站点列表** | `InspectURL` / `CreateBookmark`（自动识别网站根与子网页，支持指定 `parentId`）/ `Get` / `Update` / `Delete` / `ListSites` | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService`） |
+| **组合检索与站内子网页列表** | `Search`（关键词 FTS5 + 1~2 字降级 `LIKE` + 内存 `AND/OR/NOT` 多标签继承匹配 + 可选 `parentId` 站内列表与站内搜索 + 排序分页，批量返回完整 `BookmarkDetail[]`） | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService.search`） |
 | **元信息与图标抓取** | `FetchPageMeta`（标题与简介）与 `FetchFavicon`（三层图标解析并落盘 `icons/`），失败非阻塞返回 `fetchError` | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService`） |
 | **本地图标与文件预览** | 通过 `mediaBaseURL`（含会话 Token）直连加载 `icons/` 与附件预览 | **待实现**（`internal/mediaserver`；接入前前端以域名首字母徽标兜底） |
 | **系统外部打开** | 在系统默认浏览器打开 URL、调用系统默认程序打开本地附件 | **待实现**（待接入 MyGo / 系统外壳封装方法） |
