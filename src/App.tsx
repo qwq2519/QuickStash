@@ -27,11 +27,14 @@ const BOTTOM_NAV: readonly NavRailItem[] = [
   { id: "settings", label: "设置", icon: <Settings className="h-4 w-4" /> },
 ];
 
-const TAB_TITLES: Record<AppTab, string> = {
-  bookmarks: "全部收藏",
+const STATIC_TAB_TITLES: Record<Exclude<AppTab, "bookmarks">, string> = {
   gallery: "本地图库",
   settings: "设置 / 外观与主题",
 };
+
+function hasOpenFloatingLayer(): boolean {
+  return document.querySelector('[data-qs-floating][data-state="open"]') !== null;
+}
 
 function isAppTab(id: string): id is AppTab {
   return id === "bookmarks" || id === "gallery" || id === "settings";
@@ -82,6 +85,10 @@ export function App() {
         return;
       }
       if (event.key === "Escape") {
+        // Let active Radix floating menus/popovers consume Escape before closing the inspector.
+        if (hasOpenFloatingLayer()) {
+          return;
+        }
         if (useUIStore.getState().inspectorOpen) {
           setInspectorOpen(false);
         }
@@ -116,11 +123,17 @@ export function App() {
     }
   };
 
-  const renderHeaderLeft = () => (
-    <span className="truncate text-xs font-semibold text-fg">
-      {TAB_TITLES[activeTab]}
-    </span>
-  );
+  const renderHeaderLeft = () => {
+    if (activeTab === "bookmarks") {
+      // Dedicated slot for dynamic Bookmark breadcrumbs once the live workspace replaces the skeleton.
+      return <span className="truncate text-xs font-semibold text-fg">全部收藏</span>;
+    }
+    return (
+      <span className="truncate text-xs font-semibold text-fg">
+        {STATIC_TAB_TITLES[activeTab]}
+      </span>
+    );
+  };
 
   const renderWorkspace = () => {
     switch (activeTab) {

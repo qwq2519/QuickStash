@@ -20,6 +20,7 @@ export function PopoverContent({
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
+        data-qs-floating=""
         align={align}
         sideOffset={sideOffset}
         className={cn(
