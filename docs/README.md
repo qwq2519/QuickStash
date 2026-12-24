@@ -37,6 +37,7 @@
 - [ADR 模板](./04-decisions/_template.md) — 新建决策记录时复制使用
 
 ### 99 草稿与备忘（`99-notes/`，非正式依据）
+- [草稿：后台统一异步任务与限流组件（`internal/task`）](./99-notes/async-task-runner.md) — 分组限流并发池、Key 去重、长任务进度节流与 MyGo 通知桥接思路
 - [草稿：手机收集与多端同步方案备选](./99-notes/sync-and-mobile-inbox.md) — 手机到 PC 收集与多端手动同步合并备选思路
 
 ---
