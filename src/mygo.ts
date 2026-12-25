@@ -168,13 +168,18 @@ export const SettingsService = {
 } as const;
 
 /**
- * SystemService exposes safe desktop-shell actions to the frontend via MyGo RPC bindings.
- * Platform openers are injected by the runtime bootstrap layer so this package stays pure Go
- * and unit-testable without a running GUI.
+ * SystemService exposes safe desktop-shell actions and runtime endpoints to the frontend
+ * via MyGo RPC bindings. Platform dependencies are injected by bootstrap so this package
+ * stays pure Go and unit-testable without a running GUI.
  *
  * TODO(attachment): add OpenLocalPath / ShowInFolder methods constrained to managed QuickStashData paths.
  */
 export const SystemService = {
+  /**
+   * GetMediaBaseURL returns the session-scoped loopback base URL (http://127.0.0.1:<port>/<token>)
+   * for direct frontend loading of saved favicons and managed files.
+   */
+  getMediaBaseURL: bind<[], string>("SystemService.GetMediaBaseURL", () => []),
   /**
    * OpenExternalURL validates that rawURL uses an http or https scheme with a valid host,
    * then hands it off to the OS default browser via the injected shell opener.

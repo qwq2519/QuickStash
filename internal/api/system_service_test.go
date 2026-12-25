@@ -12,23 +12,41 @@ func TestSystemService_NilSafety(t *testing.T) {
 		name string
 		svc  *SystemService
 	}{
-		{name: "nil opener", svc: NewSystemService(nil)},
+		{name: "empty options", svc: NewSystemService(SystemOptions{})},
 		{name: "nil receiver", svc: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.svc.OpenExternalURL(ctx, "https://example.com"); !errors.Is(err, errSystemServiceUnavailable) {
 				t.Fatalf("OpenExternalURL err = %v, want %v", err, errSystemServiceUnavailable)
 			}
+			if _, err := tc.svc.GetMediaBaseURL(ctx); !errors.Is(err, errMediaServerUnavailable) {
+				t.Fatalf("GetMediaBaseURL err = %v, want %v", err, errMediaServerUnavailable)
+			}
 		})
+	}
+}
+
+func TestSystemService_GetMediaBaseURL(t *testing.T) {
+	svc := NewSystemService(SystemOptions{
+		MediaBaseURL: "  http://127.0.0.1:43210/secret-token/  ",
+	})
+	got, err := svc.GetMediaBaseURL(context.Background())
+	if err != nil {
+		t.Fatalf("GetMediaBaseURL: %v", err)
+	}
+	if got != "http://127.0.0.1:43210/secret-token" {
+		t.Fatalf("GetMediaBaseURL = %q, want trimmed base URL", got)
 	}
 }
 
 func TestSystemService_OpenExternalURLValidation(t *testing.T) {
 	ctx := context.Background()
 	var opened []string
-	svc := NewSystemService(func(target string) error {
-		opened = append(opened, target)
-		return nil
+	svc := NewSystemService(SystemOptions{
+		OpenExternal: func(target string) error {
+			opened = append(opened, target)
+			return nil
+		},
 	})
 
 	invalidCases := []string{
@@ -61,7 +79,9 @@ func TestSystemService_OpenExternalURLValidation(t *testing.T) {
 
 func TestSystemService_OpenExternalURLPropagatesOpenerError(t *testing.T) {
 	boom := errors.New("shell launch failed")
-	svc := NewSystemService(func(string) error { return boom })
+	svc := NewSystemService(SystemOptions{
+		OpenExternal: func(string) error { return boom },
+	})
 
 	if err := svc.OpenExternalURL(context.Background(), "https://example.com"); !errors.Is(err, boom) {
 		t.Fatalf("OpenExternalURL err = %v, want wrapped %v", err, boom)

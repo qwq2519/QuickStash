@@ -14,6 +14,7 @@ import (
 	"quickstash/internal/bookmark"
 	"quickstash/internal/config"
 	"quickstash/internal/db"
+	"quickstash/internal/mediaserver"
 	"quickstash/internal/tag"
 )
 
@@ -26,12 +27,13 @@ type runtimeApp struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	paths     config.Paths
-	cfg       config.Config
-	logger    *config.Logger
-	db        *db.DB
-	tags      *tag.Service
-	bookmarks *bookmark.Service
+	paths       config.Paths
+	cfg         config.Config
+	logger      *config.Logger
+	db          *db.DB
+	tags        *tag.Service
+	bookmarks   *bookmark.Service
+	mediaServer *mediaserver.Server
 
 	mainWin *mygo.Window
 }
@@ -151,6 +153,18 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	app.bookmarks = bookmarkSvc
 	slog.Info("bookmark service ready")
 
+	mediaSrv, err := mediaserver.Start(mediaserver.Options{
+		IconsDir: paths.IconsDir,
+		FilesDir: paths.FilesDir,
+	})
+	if err != nil {
+		slog.Error("failed to start local media server", "err", err)
+		return nil, fmt.Errorf("start media server: %w", err)
+	}
+	app.mediaServer = mediaSrv
+	// Log only host:port; never write the session token to disk logs.
+	slog.Info("media server ready", "addr", mediaSrv.Addr())
+
 	ready = true
 	return app, nil
 }
@@ -158,7 +172,10 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 func (a *runtimeApp) registerBindings() {
 	mygo.Bind(
 		api.NewSettingsService(a.paths.ConfigFile),
-		api.NewSystemService(mygo.Shell.OpenExternal),
+		api.NewSystemService(api.SystemOptions{
+			OpenExternal: mygo.Shell.OpenExternal,
+			MediaBaseURL: a.mediaServer.BaseURL(),
+		}),
 		api.NewTagService(a.tags),
 		api.NewBookmarkService(a.bookmarks),
 	)
@@ -232,6 +249,14 @@ func (a *runtimeApp) closeResources(emitStopLog bool) error {
 	if a.cancel != nil {
 		a.cancel()
 		a.cancel = nil
+	}
+
+	if a.mediaServer != nil {
+		if err := a.mediaServer.Close(context.Background()); err != nil {
+			slog.Error("failed to close media server", "err", err)
+			errs = append(errs, err)
+		}
+		a.mediaServer = nil
 	}
 
 	// TODO(async-task): wait for internal/task workers to drain before closing SQLite.

@@ -11,22 +11,42 @@ import (
 
 var (
 	errSystemServiceUnavailable = errors.New("system service is not initialized")
+	errMediaServerUnavailable   = errors.New("media server is not initialized")
 	errInvalidExternalURL       = errors.New("invalid external url")
 )
 
-// SystemService exposes safe desktop-shell actions to the frontend via MyGo RPC bindings.
-// Platform openers are injected by the runtime bootstrap layer so this package stays pure Go
-// and unit-testable without a running GUI.
+// SystemOptions configures runtime dependencies injected into SystemService.
+// Zero values are permitted so `mygo generate` can inspect method signatures safely.
+type SystemOptions struct {
+	OpenExternal func(string) error
+	MediaBaseURL string
+}
+
+// SystemService exposes safe desktop-shell actions and runtime endpoints to the frontend
+// via MyGo RPC bindings. Platform dependencies are injected by bootstrap so this package
+// stays pure Go and unit-testable without a running GUI.
 //
 // TODO(attachment): add OpenLocalPath / ShowInFolder methods constrained to managed QuickStashData paths.
 type SystemService struct {
 	openExternal func(string) error
+	mediaBaseURL string
 }
 
-// NewSystemService creates a MyGo-bindable SystemService wrapping openExternal.
-// A nil opener is permitted so `mygo generate` can inspect method signatures safely.
-func NewSystemService(openExternal func(string) error) *SystemService {
-	return &SystemService{openExternal: openExternal}
+// NewSystemService creates a MyGo-bindable SystemService from injected runtime dependencies.
+func NewSystemService(opts SystemOptions) *SystemService {
+	return &SystemService{
+		openExternal: opts.OpenExternal,
+		mediaBaseURL: strings.TrimRight(strings.TrimSpace(opts.MediaBaseURL), "/"),
+	}
+}
+
+// GetMediaBaseURL returns the session-scoped loopback base URL (http://127.0.0.1:<port>/<token>)
+// for direct frontend loading of saved favicons and managed files.
+func (s *SystemService) GetMediaBaseURL(_ context.Context) (string, error) {
+	if s == nil || s.mediaBaseURL == "" {
+		return "", errMediaServerUnavailable
+	}
+	return s.mediaBaseURL, nil
 }
 
 // OpenExternalURL validates that rawURL uses an http or https scheme with a valid host,

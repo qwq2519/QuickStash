@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,8 +41,26 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if app.bookmarks == nil {
 		t.Fatal("expected initialized bookmark service")
 	}
+	if app.mediaServer == nil || app.mediaServer.BaseURL() == "" {
+		t.Fatal("expected running local media server with non-empty base URL")
+	}
 	if got := app.tags.ListTags(); len(got) != 0 {
 		t.Fatalf("initial tag list len = %d, want 0", len(got))
+	}
+
+	// Verify the local media server serves files from QuickStashData/icons/.
+	if err := os.WriteFile(filepath.Join(app.paths.IconsDir, "smoke.svg"), []byte(`<svg></svg>`), 0o644); err != nil {
+		t.Fatalf("write smoke icon: %v", err)
+	}
+	smokeIconURL := app.mediaServer.IconURL("smoke.svg")
+	mediaBaseURL := app.mediaServer.BaseURL()
+	resp, err := http.Get(smokeIconURL)
+	if err != nil {
+		t.Fatalf("GET smoke icon: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET smoke icon status = %d, want 200", resp.StatusCode)
 	}
 
 	// Shut down in reverse order and verify repeated Close is safe.
@@ -50,6 +69,10 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	}
 	if err := app.Close(); err != nil {
 		t.Fatalf("second Close returned error: %v", err)
+	}
+	if afterResp, err := http.Get(smokeIconURL); err == nil {
+		_ = afterResp.Body.Close()
+		t.Fatal("expected media server to refuse requests after Close")
 	}
 
 	// Verify expected portable files exist on disk.
@@ -76,6 +99,13 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	}
 	if !strings.Contains(logText, `msg="bookmark service ready"`) {
 		t.Fatalf("log missing bookmark service ready entry: %s", logText)
+	}
+	if !strings.Contains(logText, `msg="media server ready"`) {
+		t.Fatalf("log missing media server ready entry: %s", logText)
+	}
+	// Ensure the secret session token from mediaBaseURL is never written to disk logs.
+	if strings.Contains(logText, mediaBaseURL) {
+		t.Fatalf("log leaked full mediaBaseURL with session token")
 	}
 	if !strings.Contains(logText, `msg="quickstash stopped"`) {
 		t.Fatalf("log missing shutdown entry: %s", logText)
