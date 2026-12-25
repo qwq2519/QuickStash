@@ -25,8 +25,6 @@ type SystemOptions struct {
 // SystemService exposes safe desktop-shell actions and runtime endpoints to the frontend
 // via MyGo RPC bindings. Platform dependencies are injected by bootstrap so this package
 // stays pure Go and unit-testable without a running GUI.
-//
-// TODO(attachment): add OpenLocalPath / ShowInFolder methods constrained to managed QuickStashData paths.
 type SystemService struct {
 	openExternal func(string) error
 	mediaBaseURL string
