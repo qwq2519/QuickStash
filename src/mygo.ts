@@ -4,6 +4,18 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface Attachment {
+  id: number;
+  bookmarkId: number;
+  relPath: string;
+  originalName: string;
+  mimeType: string;
+  fileSize: number;
+  note: string;
+  sortOrder: number;
+  createdAt: number;
+}
+
 export interface Bookmark {
   id: number;
   parentId: number;
@@ -55,6 +67,12 @@ export interface BookmarkSummary {
   ownTags: Tag[];
 }
 
+export interface CleanOrphansResult {
+  removedRecords: number;
+  removedFiles: number;
+  freedBytes: number;
+}
+
 export interface CreateBookmarkInput {
   parentId: number;
   url: string;
@@ -88,6 +106,18 @@ export interface Filter {
 
 export interface ListSitesInput {
   sortBy: SortOrder;
+}
+
+export interface OrphanFile {
+  relPath: string;
+  fileSize: number;
+  modTime: number;
+}
+
+export interface OrphanReport {
+  orphanedRecords: number;
+  orphanedFiles: OrphanFile[];
+  totalBytes: number;
 }
 
 export interface PageMeta {
@@ -171,8 +201,6 @@ export const SettingsService = {
  * SystemService exposes safe desktop-shell actions and runtime endpoints to the frontend
  * via MyGo RPC bindings. Platform dependencies are injected by bootstrap so this package
  * stays pure Go and unit-testable without a running GUI.
- *
- * TODO(attachment): add OpenLocalPath / ShowInFolder methods constrained to managed QuickStashData paths.
  */
 export const SystemService = {
   /**
@@ -245,6 +273,35 @@ export const BookmarkService = {
   search: bind<[SearchInput], SearchResult>("BookmarkService.Search", (in_: SearchInput) => [in_]),
   /** Update edits a bookmark's metadata, optional parent site attribution, and optional direct tags. */
   update: bind<[UpdateBookmarkInput], BookmarkDetail>("BookmarkService.Update", (in_: UpdateBookmarkInput) => [in_]),
+} as const;
+
+/**
+ * AttachmentService exposes managed pure-file attachment CRUD, OS file opening/picking,
+ * and orphan cleanup to the frontend via MyGo RPC bindings. It is a thin adapter with
+ * no business logic.
+ */
+export const AttachmentService = {
+  /** AddFiles copies localPaths into QuickStashData/files/YYYY/MM/ and attaches them to bookmarkID. */
+  addFiles: bind<[number, string[]], Attachment[]>("AttachmentService.AddFiles", (bookmarkID: number, localPaths: string[]) => [bookmarkID, localPaths]),
+  /** CleanOrphans deletes orphaned attachment records and unreferenced files under files/. */
+  cleanOrphans: bind<[], CleanOrphansResult>("AttachmentService.CleanOrphans", () => []),
+  /** Delete removes an attachment record and optionally deletes its managed file on disk. */
+  delete: bind<[number, boolean], void>("AttachmentService.Delete", (id: number, deleteFile: boolean) => [id, deleteFile]),
+  /** ListByBookmark returns all attachments mounted under bookmarkID ordered by sortOrder, id. */
+  listByBookmark: bind<[number], Attachment[]>("AttachmentService.ListByBookmark", (bookmarkID: number) => [bookmarkID]),
+  /** Open resolves attachment id within QuickStashData/files/ and opens it with the OS default app. */
+  open: bind<[number], void>("AttachmentService.Open", (id: number) => [id]),
+  /**
+   * PickAndAdd opens the native OS multi-file picker and mounts any chosen files under bookmarkID.
+   * Canceling the dialog returns an empty slice with a nil error.
+   */
+  pickAndAdd: bind<[number], Attachment[]>("AttachmentService.PickAndAdd", (bookmarkID: number) => [bookmarkID]),
+  /** RevealInFolder resolves attachment id within QuickStashData/files/ and highlights it in the OS file manager. */
+  revealInFolder: bind<[number], void>("AttachmentService.RevealInFolder", (id: number) => [id]),
+  /** ScanOrphans audits orphaned attachment database records and unreferenced files under files/. */
+  scanOrphans: bind<[], OrphanReport>("AttachmentService.ScanOrphans", () => []),
+  /** UpdateNote edits an attachment's user note. */
+  updateNote: bind<[number, string], Attachment>("AttachmentService.UpdateNote", (id: number, note: string) => [id, note]),
 } as const;
 
 // ---- Events ----

@@ -30,7 +30,7 @@
     ├── api/                  # MyGo RPC 薄适配层（参数转换、nil-safe 保护、错误日志分级、零业务逻辑）
     ├── config/               # 便携目录路径、TOML 配置、log/slog 按天日志（基础设施）
     ├── db/                   # 纯 Go SQLite 封装、迁移、泛型查询/事务助手（基础设施）
-    ├── mediaserver/          # 本地回环 HTTP 媒体服务、会话 Token 隔离、Range 传输（基础设施）
+    ├── fileserver/           # 本地回环 HTTP 只读文件服务（图标/附件/缩略图/外部媒体）、会话 Token 隔离、Range 传输（基础设施）
     └── <domain>/             # 业务领域包：tag / bookmark / attachment / media / search
 ```
 

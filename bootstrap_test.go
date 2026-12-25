@@ -38,22 +38,25 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if app.tags == nil {
 		t.Fatal("expected initialized tag service")
 	}
+	if app.attachments == nil {
+		t.Fatal("expected initialized attachment service")
+	}
 	if app.bookmarks == nil {
 		t.Fatal("expected initialized bookmark service")
 	}
-	if app.mediaServer == nil || app.mediaServer.BaseURL() == "" {
-		t.Fatal("expected running local media server with non-empty base URL")
+	if app.fileServer == nil || app.fileServer.BaseURL() == "" {
+		t.Fatal("expected running local file server with non-empty base URL")
 	}
 	if got := app.tags.ListTags(); len(got) != 0 {
 		t.Fatalf("initial tag list len = %d, want 0", len(got))
 	}
 
-	// Verify the local media server serves files from QuickStashData/icons/.
+	// Verify the local file server serves files from QuickStashData/icons/.
 	if err := os.WriteFile(filepath.Join(app.paths.IconsDir, "smoke.svg"), []byte(`<svg></svg>`), 0o644); err != nil {
 		t.Fatalf("write smoke icon: %v", err)
 	}
-	smokeIconURL := app.mediaServer.IconURL("smoke.svg")
-	mediaBaseURL := app.mediaServer.BaseURL()
+	smokeIconURL := app.fileServer.IconURL("smoke.svg")
+	mediaBaseURL := app.fileServer.BaseURL()
 	resp, err := http.Get(smokeIconURL)
 	if err != nil {
 		t.Fatalf("GET smoke icon: %v", err)
@@ -97,11 +100,14 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if !strings.Contains(logText, `msg="tag index ready"`) {
 		t.Fatalf("log missing tag index ready entry: %s", logText)
 	}
+	if !strings.Contains(logText, `msg="attachment service ready"`) {
+		t.Fatalf("log missing attachment service ready entry: %s", logText)
+	}
 	if !strings.Contains(logText, `msg="bookmark service ready"`) {
 		t.Fatalf("log missing bookmark service ready entry: %s", logText)
 	}
-	if !strings.Contains(logText, `msg="media server ready"`) {
-		t.Fatalf("log missing media server ready entry: %s", logText)
+	if !strings.Contains(logText, `msg="file server ready"`) {
+		t.Fatalf("log missing file server ready entry: %s", logText)
 	}
 	// Ensure the secret session token from mediaBaseURL is never written to disk logs.
 	if strings.Contains(logText, mediaBaseURL) {

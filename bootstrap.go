@@ -11,16 +11,21 @@ import (
 	"github.com/egoist/mygo"
 
 	"quickstash/internal/api"
+	"quickstash/internal/attachment"
 	"quickstash/internal/bookmark"
 	"quickstash/internal/config"
 	"quickstash/internal/db"
-	"quickstash/internal/mediaserver"
+	"quickstash/internal/fileserver"
 	"quickstash/internal/tag"
 )
 
 // bookmarkFaviconUpdatedEvent pushes site favicon fetch outcomes to WebView pages.
 // Declared at package level so `mygo generate` includes it in src/mygo.ts.
 var bookmarkFaviconUpdatedEvent = mygo.NewEvent[bookmark.FaviconUpdatedEvent]("bookmark:faviconUpdated")
+
+// Compile-time check ensuring attachment.Service fulfills bookmark.AttachmentHook
+// without introducing cross-domain package imports.
+var _ bookmark.AttachmentHook = (*attachment.Service)(nil)
 
 // runtimeApp owns initialized backend foundations and MyGo window lifecycle state.
 type runtimeApp struct {
@@ -32,8 +37,9 @@ type runtimeApp struct {
 	logger      *config.Logger
 	db          *db.DB
 	tags        *tag.Service
+	attachments *attachment.Service
 	bookmarks   *bookmark.Service
-	mediaServer *mediaserver.Server
+	fileServer  *fileserver.Server
 
 	mainWin *mygo.Window
 }
@@ -134,12 +140,24 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	app.tags = tagSvc
 	slog.Info("tag index ready", "tag_count", len(tagSvc.ListTags()))
 
+	attachmentSvc, err := attachment.NewService(database, attachment.Options{
+		DataDir:  paths.Root,
+		FilesDir: paths.FilesDir,
+	})
+	if err != nil {
+		slog.Error("failed to initialize attachment service", "err", err)
+		return nil, fmt.Errorf("init attachment service: %w", err)
+	}
+	app.attachments = attachmentSvc
+	slog.Info("attachment service ready")
+
 	fetcher := bookmark.NewHTMLFetcher(bookmark.FetcherOptions{
 		IconsDir: paths.IconsDir,
 	})
 	bookmarkSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
-		Fetcher:  fetcher,
-		IconsDir: paths.IconsDir,
+		Attachments: attachmentSvc,
+		Fetcher:     fetcher,
+		IconsDir:    paths.IconsDir,
 		OnFaviconUpdated: func(ev bookmark.FaviconUpdatedEvent) {
 			if err := bookmarkFaviconUpdatedEvent.Broadcast(ev); err != nil {
 				slog.Warn("failed to broadcast bookmark favicon event", "site_id", ev.SiteID, "err", err)
@@ -153,17 +171,17 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	app.bookmarks = bookmarkSvc
 	slog.Info("bookmark service ready")
 
-	mediaSrv, err := mediaserver.Start(mediaserver.Options{
+	fileSrv, err := fileserver.Start(fileserver.Options{
 		IconsDir: paths.IconsDir,
 		FilesDir: paths.FilesDir,
 	})
 	if err != nil {
-		slog.Error("failed to start local media server", "err", err)
-		return nil, fmt.Errorf("start media server: %w", err)
+		slog.Error("failed to start local file server", "err", err)
+		return nil, fmt.Errorf("start file server: %w", err)
 	}
-	app.mediaServer = mediaSrv
+	app.fileServer = fileSrv
 	// Log only host:port; never write the session token to disk logs.
-	slog.Info("media server ready", "addr", mediaSrv.Addr())
+	slog.Info("file server ready", "addr", fileSrv.Addr())
 
 	ready = true
 	return app, nil
@@ -174,10 +192,22 @@ func (a *runtimeApp) registerBindings() {
 		api.NewSettingsService(a.paths.ConfigFile),
 		api.NewSystemService(api.SystemOptions{
 			OpenExternal: mygo.Shell.OpenExternal,
-			MediaBaseURL: a.mediaServer.BaseURL(),
+			MediaBaseURL: a.fileServer.BaseURL(),
 		}),
 		api.NewTagService(a.tags),
 		api.NewBookmarkService(a.bookmarks),
+		api.NewAttachmentService(api.AttachmentOptions{
+			Service: a.attachments,
+			PickFiles: func() ([]string, error) {
+				return mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent:   a.mainWin,
+					Title:    "选择要添加的附件",
+					Multiple: true,
+				})
+			},
+			OpenPath:     mygo.Shell.OpenPath,
+			ShowInFolder: mygo.Shell.ShowItemInFolder,
+		}),
 	)
 }
 
@@ -251,12 +281,12 @@ func (a *runtimeApp) closeResources(emitStopLog bool) error {
 		a.cancel = nil
 	}
 
-	if a.mediaServer != nil {
-		if err := a.mediaServer.Close(context.Background()); err != nil {
-			slog.Error("failed to close media server", "err", err)
+	if a.fileServer != nil {
+		if err := a.fileServer.Close(context.Background()); err != nil {
+			slog.Error("failed to close file server", "err", err)
 			errs = append(errs, err)
 		}
-		a.mediaServer = nil
+		a.fileServer = nil
 	}
 
 	// TODO(async-task): wait for internal/task workers to drain before closing SQLite.

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-24
+updated: 2026-12-26
 summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏、网站卡片/网页列表分形态浏览、面包屑与右栏联动及无弹窗交互规范
 ---
 
@@ -206,9 +206,9 @@ summary: Bookmark（收藏）Tab 的界面布局、可折叠左侧窄标签栏�
 | **书签 CRUD 与站点列表** | `InspectURL` / `CreateBookmark`（自动识别网站根与子网页，支持指定 `parentId`）/ `Get` / `Update` / `Delete` / `ListSites` | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService`） |
 | **组合检索与站内子网页列表** | `Search`（关键词 FTS5 + 1~2 字降级 `LIKE` + 内存 `AND/OR/NOT` 多标签继承匹配 + 可选 `parentId` 站内列表与站内搜索 + 排序分页，批量返回完整 `BookmarkDetail[]`） | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService.search`） |
 | **元信息与站点图标抓取** | `FetchPageMeta`（标题与简介）与 `RefreshSiteFavicon(siteID)`（仅网站根拥有图标；新建网站自动触发、详情页支持刷新，通过 `bookmark:faviconUpdated` 事件回传结果，失败保留旧图标） | **已就绪**（已绑定至 `src/mygo.ts` `BookmarkService` 与 `events`） |
-| **本地图标与文件预览** | 通过 `SystemService.getMediaBaseURL` 获取带会话 Token 的本地回环地址，直连加载 `/<token>/icons/<key>` 与 `/<token>/files/<relPath>`（支持 Range 与防 XSS 响应头） | **已就绪**（已实现 `internal/mediaserver` 并绑定至 `src/mygo.ts` `SystemService.getMediaBaseURL`） |
-| **系统外部打开** | `SystemService.openExternalURL`（白名单校验 `http/https` 后调用系统默认浏览器打开 URL）；本地附件系统打开待附件模块补充 | **外链打开已就绪**（已绑定至 `src/mygo.ts` `SystemService`）；本地附件打开待 `internal/attachment` 补齐 |
-| **纯文件附件管理** | 上传/挂载、列表查询、备注编辑、删除、全局孤儿附件扫描清理 | **表结构与 Hook 已就绪**（`02_attachments.sql` 绑定 `bookmark_id`），待实现 `internal/attachment` 与 RPC 绑定 |
+| **本地图标与文件预览** | 通过 `SystemService.getMediaBaseURL` 获取带会话 Token 的本地回环地址，直连加载 `/<token>/icons/<key>` 与 `/<token>/files/<relPath>`（支持 Range 与防 XSS 响应头） | **已就绪**（已实现 `internal/fileserver` 并绑定至 `src/mygo.ts` `SystemService.getMediaBaseURL`） |
+| **系统外部打开** | `SystemService.openExternalURL`（白名单校验 `http/https` 后调用系统默认浏览器打开 URL）；`AttachmentService.open` / `revealInFolder`（按附件 ID 安全校验后调用系统默认程序打开或定位） | **已就绪**（已绑定至 `src/mygo.ts` `SystemService` 与 `AttachmentService`） |
+| **纯文件附件管理** | `ListByBookmark` / `AddFiles` / `PickAndAdd`（系统多选框）/ `UpdateNote` / `Delete(id, deleteFile)` / `ScanOrphans` / `CleanOrphans`，并已注入 `BookmarkService` 联动计数与删除 | **已就绪**（已实现 `internal/attachment` 并绑定至 `src/mygo.ts` `AttachmentService`） |
 
 ---
 
