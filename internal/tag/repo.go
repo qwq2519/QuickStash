@@ -164,15 +164,11 @@ func (r *repo) getTagsByNames(ctx context.Context, q db.DBTX, names []string) ([
 		return []Tag{}, nil
 	}
 
-	args := make([]any, len(names))
-	for i, n := range names {
-		args[i] = n
-	}
 	stmt := fmt.Sprintf(
 		`SELECT id, name, created_at FROM tags WHERE name IN (%s) ORDER BY name ASC;`,
 		db.Placeholders(len(names)),
 	)
-	tags, err := db.QueryAll(ctx, q, stmt, scanTag, args...)
+	tags, err := db.QueryAll(ctx, q, stmt, scanTag, db.ToAnyArgs(names)...)
 	if err != nil {
 		return nil, fmt.Errorf("query tags by names: %w", err)
 	}
@@ -282,7 +278,7 @@ func (r *repo) setEntityTagsTx(
 	}
 
 	// Without SQLite foreign keys, verify the owner exists before writing join rows.
-	parentID, found, err := db.QueryOne(ctx, tx, spec.ownerQuery, scanInt64, entityID)
+	parentID, found, err := db.QueryOne(ctx, tx, spec.ownerQuery, db.ScanScalar[int64], entityID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("check %s id=%d existence: %w", entityType, entityID, err)
 	}
@@ -337,12 +333,6 @@ func scanTag(s db.RowScanner) (Tag, error) {
 	var t Tag
 	err := s.Scan(&t.ID, &t.Name, &t.CreatedAt)
 	return t, err
-}
-
-func scanInt64(s db.RowScanner) (int64, error) {
-	var id int64
-	err := s.Scan(&id)
-	return id, err
 }
 
 func scanIDPair(s db.RowScanner) (idPair, error) {

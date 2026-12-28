@@ -174,8 +174,8 @@ func TestRepoBatchLookupChunking(t *testing.T) {
 	ctx := context.Background()
 	database, r := openTestRepo(t)
 
-	// Insert more rows than maxSQLBindBatch to exercise multi-chunk IN (?) queries.
-	const totalSites = maxSQLBindBatch + 25
+	// Insert more rows than db.MaxBindBatch to exercise multi-chunk IN (?) queries.
+	const totalSites = db.MaxBindBatch + 25
 	siteIDs := make([]int64, 0, totalSites)
 	allIDs := make([]int64, 0, totalSites*2)
 

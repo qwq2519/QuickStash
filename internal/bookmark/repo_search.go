@@ -29,13 +29,13 @@ func (r *repo) searchBookmarks(ctx context.Context, q db.DBTX, spec searchSpec) 
 
 	// When the tag-filtered candidate set exceeds SQLite's safe IN (?) chunk size,
 	// intersect sorted SQL matches in Go memory to avoid bind parameter limits.
-	if spec.filterByIDs && len(spec.allowedIDs) > maxSQLBindBatch {
+	if spec.filterByIDs && len(spec.allowedIDs) > db.MaxBindBatch {
 		return r.searchLargeIDSet(ctx, q, spec)
 	}
 
 	where, args := buildSearchWhere(spec, spec.filterByIDs)
 	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM bookmarks%s;`, where)
-	total, _, err := db.QueryOne(ctx, q, countQuery, scanInt, args...)
+	total, _, err := db.QueryOne(ctx, q, countQuery, db.ScanScalar[int], args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count bookmark search hits: %w", err)
 	}
@@ -63,13 +63,13 @@ func (r *repo) searchBookmarks(ctx context.Context, q db.DBTX, spec searchSpec) 
 }
 
 // searchLargeIDSet preserves exact SQL sort order when intersecting more than
-// maxSQLBindBatch tag-matched IDs against SQL text/parent filters.
+// db.MaxBindBatch tag-matched IDs against SQL text/parent filters.
 func (r *repo) searchLargeIDSet(ctx context.Context, q db.DBTX, spec searchSpec) ([]Bookmark, int, error) {
 	where, args := buildSearchWhere(spec, false)
 	orderClause := searchOrderClause(spec.parentID, spec.sortBy)
 	idQuery := fmt.Sprintf(`SELECT id FROM bookmarks%s ORDER BY %s;`, where, orderClause)
 
-	sortedIDs, err := db.QueryAll(ctx, q, idQuery, scanInt64, args...)
+	sortedIDs, err := db.QueryAll(ctx, q, idQuery, db.ScanScalar[int64], args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query sorted search ids: %w", err)
 	}
@@ -169,7 +169,7 @@ func buildSearchWhere(spec searchSpec, includeIDs bool) (string, []any) {
 	}
 	if includeIDs {
 		clauses = append(clauses, fmt.Sprintf(`id IN (%s)`, db.Placeholders(len(spec.allowedIDs))))
-		args = append(args, int64Args(spec.allowedIDs)...)
+		args = append(args, db.ToAnyArgs(spec.allowedIDs)...)
 	}
 	if len(clauses) == 0 {
 		return "", nil
@@ -193,10 +193,4 @@ func sliceWindow(ids []int64, limit, offset int) []int64 {
 		return ids[start:]
 	}
 	return ids[start:min(start+limit, len(ids))]
-}
-
-func scanInt64(s db.RowScanner) (int64, error) {
-	var id int64
-	err := s.Scan(&id)
-	return id, err
 }

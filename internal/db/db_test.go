@@ -339,6 +339,60 @@ func TestQueryHelpersAndPlaceholders(t *testing.T) {
 	if PairPlaceholders(0) != "" || PairPlaceholders(1) != "(?,?)" || PairPlaceholders(2) != "(?,?),(?,?)" {
 		t.Fatalf("unexpected PairPlaceholders output: %q %q %q", PairPlaceholders(0), PairPlaceholders(1), PairPlaceholders(2))
 	}
+
+	// ScanScalar, ScanIDCount, and ToAnyArgs work across typed queries.
+	count, found, err := QueryOne(ctx, d.SQL(), `SELECT COUNT(*) FROM tags WHERE name IN (?);`, ScanScalar[int], ToAnyArgs([]string{"alpha"})...)
+	if err != nil || !found || count != 1 {
+		t.Fatalf("ScanScalar[int] = (%d, %v, %v), want (1, true, nil)", count, found, err)
+	}
+	idCounts, err := QueryAll(ctx, d.SQL(), `SELECT id, COUNT(*) FROM tags GROUP BY id;`, ScanIDCount)
+	if err != nil || len(idCounts) != 1 || idCounts[0].ID != insertedID || idCounts[0].Count != 1 {
+		t.Fatalf("ScanIDCount = (%+v, %v), want [{ID:%d Count:1}]", idCounts, err, insertedID)
+	}
+}
+
+func TestOpen_RejectsEmptyPathAndCloseIsIdempotent(t *testing.T) {
+	for _, raw := range []string{"", "   "} {
+		if _, err := Open(raw); err == nil {
+			t.Fatalf("Open(%q) expected error, got nil", raw)
+		}
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "idempotent.db")
+	d, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestWithTx_RollbackOnPanic(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic to propagate out of WithTx")
+			}
+		}()
+		_ = d.WithTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "panic-tag", 100); err != nil {
+				return err
+			}
+			panic("boom")
+		})
+	}()
+
+	count, _, err := QueryOne(ctx, d.SQL(), `SELECT COUNT(*) FROM tags;`, ScanScalar[int])
+	if err != nil || count != 0 {
+		t.Fatalf("tags count after panic rollback = (%d, %v), want (0, nil)", count, err)
+	}
 }
 
 func assertFTSMatchCount(t *testing.T, d *DB, ftsTable, query string, want int) {

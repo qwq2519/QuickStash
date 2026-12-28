@@ -7,7 +7,12 @@ import (
 	"strings"
 )
 
-const sqliteConstraintUnique = 2067 // SQLITE_CONSTRAINT_UNIQUE
+const (
+	// MaxBindBatch keeps chunked IN (?) queries safely below SQLite's bind parameter ceiling.
+	MaxBindBatch = 500
+
+	sqliteConstraintUnique = 2067 // SQLITE_CONSTRAINT_UNIQUE
+)
 
 // DBTX abstracts *sql.DB and *sql.Tx so repository queries work both standalone
 // and inside multi-step transactions.
@@ -105,6 +110,35 @@ func PairPlaceholders(n int) string {
 		return ""
 	}
 	return strings.Repeat("(?,?),", n-1) + "(?,?)"
+}
+
+// ToAnyArgs converts a typed slice into []any for variadic SQL bind parameters.
+func ToAnyArgs[T any](items []T) []any {
+	args := make([]any, len(items))
+	for i, item := range items {
+		args[i] = item
+	}
+	return args
+}
+
+// ScanScalar scans a single-column row into T (e.g. int, int64, string).
+func ScanScalar[T any](s RowScanner) (T, error) {
+	var v T
+	err := s.Scan(&v)
+	return v, err
+}
+
+// IDCount holds a grouped (id, count) aggregation row.
+type IDCount struct {
+	ID    int64
+	Count int
+}
+
+// ScanIDCount scans a two-column (id, count) aggregation row.
+func ScanIDCount(s RowScanner) (IDCount, error) {
+	var c IDCount
+	err := s.Scan(&c.ID, &c.Count)
+	return c, err
 }
 
 // IsUniqueErr reports whether err represents a SQLite UNIQUE constraint violation.

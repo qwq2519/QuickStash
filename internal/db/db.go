@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 )
@@ -15,9 +17,11 @@ import (
 // DB wraps a pure-Go SQLite database configured for portable single-file use
 // and low SSD write amplification.
 type DB struct {
-	sqlDB    *sql.DB
-	path     string
-	isMemory bool
+	sqlDB     *sql.DB
+	path      string
+	isMemory  bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // Open opens (or creates) the SQLite database at path, applies runtime PRAGMAs,
@@ -156,19 +160,29 @@ func (d *DB) RebuildFTS(ctx context.Context) error {
 }
 
 // Close flushes WAL pages back into the main database file (for portable copying)
-// and closes the underlying SQLite connection.
+// and closes the underlying SQLite connection. Safe to call multiple times.
 func (d *DB) Close() error {
 	if d == nil || d.sqlDB == nil {
 		return nil
 	}
 
-	var checkpointErr error
-	if !d.isMemory {
-		_, checkpointErr = d.sqlDB.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-		if checkpointErr != nil {
-			checkpointErr = fmt.Errorf("wal checkpoint on close: %w", checkpointErr)
+	d.closeOnce.Do(func() {
+		var checkpointErr error
+		if !d.isMemory {
+			var busy, logFrames, checkpointed int
+			if err := d.sqlDB.QueryRow("PRAGMA wal_checkpoint(TRUNCATE);").Scan(&busy, &logFrames, &checkpointed); err != nil {
+				checkpointErr = fmt.Errorf("wal checkpoint on close: %w", err)
+			} else if busy != 0 {
+				slog.Warn("sqlite wal checkpoint blocked on close",
+					"path", d.path,
+					"busy", busy,
+					"logFrames", logFrames,
+					"checkpointed", checkpointed,
+				)
+			}
 		}
-	}
-	closeErr := d.sqlDB.Close()
-	return errors.Join(checkpointErr, closeErr)
+		closeErr := d.sqlDB.Close()
+		d.closeErr = errors.Join(checkpointErr, closeErr)
+	})
+	return d.closeErr
 }

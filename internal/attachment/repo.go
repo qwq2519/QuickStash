@@ -7,8 +7,6 @@ import (
 	"quickstash/internal/db"
 )
 
-const maxSQLBindBatch = 500
-
 const attachmentSelectCols = `id, bookmark_id, rel_path, original_name, mime_type, file_size, note, sort_order, created_at`
 
 type repo struct {
@@ -22,7 +20,7 @@ func newRepo(database *db.DB) *repo {
 // --- Reads ---
 
 func (r *repo) bookmarkExists(ctx context.Context, q db.DBTX, bookmarkID int64) (bool, error) {
-	_, found, err := db.QueryOne(ctx, q, `SELECT 1 FROM bookmarks WHERE id = ? LIMIT 1;`, scanInt, bookmarkID)
+	_, found, err := db.QueryOne(ctx, q, `SELECT 1 FROM bookmarks WHERE id = ? LIMIT 1;`, db.ScanScalar[int], bookmarkID)
 	if err != nil {
 		return false, fmt.Errorf("check bookmark exists id=%d: %w", bookmarkID, err)
 	}
@@ -34,7 +32,7 @@ func (r *repo) nextSortOrder(ctx context.Context, q db.DBTX, bookmarkID int64) (
 		ctx,
 		q,
 		`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM attachments WHERE bookmark_id = ?;`,
-		scanInt,
+		db.ScanScalar[int],
 		bookmarkID,
 	)
 	if err != nil {
@@ -72,7 +70,7 @@ func (r *repo) listRelPathsByBookmark(ctx context.Context, q db.DBTX, bookmarkID
 		ctx,
 		q,
 		`SELECT rel_path FROM attachments WHERE bookmark_id = ? ORDER BY id ASC;`,
-		scanString,
+		db.ScanScalar[string],
 		bookmarkID,
 	)
 	if err != nil {
@@ -83,18 +81,18 @@ func (r *repo) listRelPathsByBookmark(ctx context.Context, q db.DBTX, bookmarkID
 
 func (r *repo) countByBookmarks(ctx context.Context, q db.DBTX, bookmarkIDs []int64) (map[int64]int, error) {
 	out := make(map[int64]int, len(bookmarkIDs))
-	for start := 0; start < len(bookmarkIDs); start += maxSQLBindBatch {
-		chunk := bookmarkIDs[start:min(start+maxSQLBindBatch, len(bookmarkIDs))]
+	for start := 0; start < len(bookmarkIDs); start += db.MaxBindBatch {
+		chunk := bookmarkIDs[start:min(start+db.MaxBindBatch, len(bookmarkIDs))]
 		query := fmt.Sprintf(
 			`SELECT bookmark_id, COUNT(*) FROM attachments WHERE bookmark_id IN (%s) GROUP BY bookmark_id;`,
 			db.Placeholders(len(chunk)),
 		)
-		rows, err := db.QueryAll(ctx, q, query, scanIDCount, int64Args(chunk)...)
+		rows, err := db.QueryAll(ctx, q, query, db.ScanIDCount, db.ToAnyArgs(chunk)...)
 		if err != nil {
 			return nil, fmt.Errorf("batch count attachments: %w", err)
 		}
 		for _, pair := range rows {
-			out[pair.id] = pair.count
+			out[pair.ID] = pair.Count
 		}
 	}
 	return out, nil
@@ -106,7 +104,7 @@ func (r *repo) listActiveRelPaths(ctx context.Context, q db.DBTX) (map[string]st
 		ctx,
 		q,
 		`SELECT a.rel_path FROM attachments a INNER JOIN bookmarks b ON b.id = a.bookmark_id;`,
-		scanString,
+		db.ScanScalar[string],
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list active attachment paths: %w", err)
@@ -123,7 +121,7 @@ func (r *repo) countOrphanedRecords(ctx context.Context, q db.DBTX) (int, error)
 		ctx,
 		q,
 		`SELECT COUNT(*) FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.id = a.bookmark_id);`,
-		scanInt,
+		db.ScanScalar[int],
 	)
 	if err != nil {
 		return 0, fmt.Errorf("count orphaned attachment records: %w", err)
@@ -208,20 +206,7 @@ func (r *repo) deleteOrphanedRecords(ctx context.Context, exec db.DBTX) (int, er
 	return int(affected), nil
 }
 
-// --- Scanners & Helpers ---
-
-type idCount struct {
-	id    int64
-	count int
-}
-
-func int64Args(ids []int64) []any {
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	return args
-}
+// --- Scanners ---
 
 func scanAttachment(s db.RowScanner) (Attachment, error) {
 	var att Attachment
@@ -237,22 +222,4 @@ func scanAttachment(s db.RowScanner) (Attachment, error) {
 		&att.CreatedAt,
 	)
 	return att, err
-}
-
-func scanInt(s db.RowScanner) (int, error) {
-	var n int
-	err := s.Scan(&n)
-	return n, err
-}
-
-func scanString(s db.RowScanner) (string, error) {
-	var v string
-	err := s.Scan(&v)
-	return v, err
-}
-
-func scanIDCount(s db.RowScanner) (idCount, error) {
-	var c idCount
-	err := s.Scan(&c.id, &c.count)
-	return c, err
 }

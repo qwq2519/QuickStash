@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"quickstash/internal/db"
 	"quickstash/internal/tag"
 )
 
@@ -212,9 +213,9 @@ func TestServiceSearch_LargeTagMatchSetIntersection(t *testing.T) {
 	ctx := context.Background()
 	svc, tagSvc, database := newTestService(t, ServiceOptions{})
 
-	// Seed > maxSQLBindBatch bookmarks carrying one shared tag so search exercises
+	// Seed > db.MaxBindBatch bookmarks carrying one shared tag so search exercises
 	// the Go-memory intersection path rather than SQL IN (?).
-	const total = maxSQLBindBatch + 25
+	const total = db.MaxBindBatch + 25
 	sharedTag, err := tagSvc.CreateTag(ctx, "bulk")
 	if err != nil {
 		t.Fatalf("CreateTag: %v", err)

@@ -7,9 +7,6 @@ import (
 	"quickstash/internal/db"
 )
 
-// maxSQLBindBatch keeps dynamic IN (?) queries safely under SQLite's bind parameter ceiling.
-const maxSQLBindBatch = 500
-
 const bookmarkSelectCols = `id, COALESCE(parent_id, 0), domain, url, title, description, favicon_key, created_at, updated_at`
 
 type repo struct {
@@ -165,10 +162,10 @@ func (r *repo) listSites(ctx context.Context, q db.DBTX, sortBy SortOrder) ([]Bo
 
 func (r *repo) getByIDs(ctx context.Context, q db.DBTX, ids []int64) (map[int64]Bookmark, error) {
 	out := make(map[int64]Bookmark, len(ids))
-	for start := 0; start < len(ids); start += maxSQLBindBatch {
-		chunk := ids[start:min(start+maxSQLBindBatch, len(ids))]
+	for start := 0; start < len(ids); start += db.MaxBindBatch {
+		chunk := ids[start:min(start+db.MaxBindBatch, len(ids))]
 		query := fmt.Sprintf(`SELECT %s FROM bookmarks WHERE id IN (%s);`, bookmarkSelectCols, db.Placeholders(len(chunk)))
-		rows, err := db.QueryAll(ctx, q, query, scanBookmark, int64Args(chunk)...)
+		rows, err := db.QueryAll(ctx, q, query, scanBookmark, db.ToAnyArgs(chunk)...)
 		if err != nil {
 			return nil, fmt.Errorf("batch load bookmarks: %w", err)
 		}
@@ -180,7 +177,7 @@ func (r *repo) getByIDs(ctx context.Context, q db.DBTX, ids []int64) (map[int64]
 }
 
 func (r *repo) countChildren(ctx context.Context, q db.DBTX, parentID int64) (int, error) {
-	count, _, err := db.QueryOne(ctx, q, `SELECT COUNT(*) FROM bookmarks WHERE parent_id = ?;`, scanInt, parentID)
+	count, _, err := db.QueryOne(ctx, q, `SELECT COUNT(*) FROM bookmarks WHERE parent_id = ?;`, db.ScanScalar[int], parentID)
 	if err != nil {
 		return 0, fmt.Errorf("count children for bookmark id=%d: %w", parentID, err)
 	}
@@ -189,18 +186,18 @@ func (r *repo) countChildren(ctx context.Context, q db.DBTX, parentID int64) (in
 
 func (r *repo) countChildrenByParentIDs(ctx context.Context, q db.DBTX, parentIDs []int64) (map[int64]int, error) {
 	out := make(map[int64]int, len(parentIDs))
-	for start := 0; start < len(parentIDs); start += maxSQLBindBatch {
-		chunk := parentIDs[start:min(start+maxSQLBindBatch, len(parentIDs))]
+	for start := 0; start < len(parentIDs); start += db.MaxBindBatch {
+		chunk := parentIDs[start:min(start+db.MaxBindBatch, len(parentIDs))]
 		query := fmt.Sprintf(
 			`SELECT parent_id, COUNT(*) FROM bookmarks WHERE parent_id IN (%s) GROUP BY parent_id;`,
 			db.Placeholders(len(chunk)),
 		)
-		rows, err := db.QueryAll(ctx, q, query, scanIDCount, int64Args(chunk)...)
+		rows, err := db.QueryAll(ctx, q, query, db.ScanIDCount, db.ToAnyArgs(chunk)...)
 		if err != nil {
 			return nil, fmt.Errorf("batch count bookmark children: %w", err)
 		}
 		for _, pair := range rows {
-			out[pair.id] = pair.count
+			out[pair.ID] = pair.Count
 		}
 	}
 	return out, nil
@@ -244,19 +241,6 @@ func childOrderClause(sortBy SortOrder) string {
 	}
 }
 
-func int64Args(ids []int64) []any {
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	return args
-}
-
-type idCount struct {
-	id    int64
-	count int
-}
-
 func scanBookmark(s db.RowScanner) (Bookmark, error) {
 	var item Bookmark
 	err := s.Scan(
@@ -271,16 +255,4 @@ func scanBookmark(s db.RowScanner) (Bookmark, error) {
 		&item.UpdatedAt,
 	)
 	return item, err
-}
-
-func scanInt(s db.RowScanner) (int, error) {
-	var n int
-	err := s.Scan(&n)
-	return n, err
-}
-
-func scanIDCount(s db.RowScanner) (idCount, error) {
-	var c idCount
-	err := s.Scan(&c.id, &c.count)
-	return c, err
 }
