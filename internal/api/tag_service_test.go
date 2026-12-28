@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -66,40 +65,29 @@ func TestTagService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 	}
 	apiSvc := NewTagService(svc)
 
-	assertJSON := func(label string, v any, want string) {
-		t.Helper()
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", label, err)
-		}
-		if string(raw) != want {
-			t.Fatalf("%s JSON = %s, want %s", label, raw, want)
-		}
-	}
-
 	list, err := apiSvc.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	assertJSON("List", list, "[]")
+	assertJSON(t, "List", list, "[]")
 
 	suggested, err := apiSvc.Suggest("", 10)
 	if err != nil {
 		t.Fatalf("Suggest: %v", err)
 	}
-	assertJSON("Suggest", suggested, "[]")
+	assertJSON(t, "Suggest", suggested, "[]")
 
 	entityTags, err := apiSvc.GetEntityTags(tag.EntityBookmark, siteID)
 	if err != nil {
 		t.Fatalf("GetEntityTags: %v", err)
 	}
-	assertJSON("GetEntityTags", entityTags, `{"own":[],"inherited":[]}`)
+	assertJSON(t, "GetEntityTags", entityTags, `{"own":[],"inherited":[]}`)
 
 	cleared, err := apiSvc.SetEntityTags(ctx, tag.EntityBookmark, siteID, []string{})
 	if err != nil {
 		t.Fatalf("SetEntityTags(empty): %v", err)
 	}
-	assertJSON("SetEntityTags(empty)", cleared, "[]")
+	assertJSON(t, "SetEntityTags(empty)", cleared, "[]")
 }
 
 func TestTagService_EndToEnd(t *testing.T) {

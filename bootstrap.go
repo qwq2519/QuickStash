@@ -244,7 +244,7 @@ func (a *runtimeApp) configureLifecycle() {
 }
 
 // windowBackgroundColor aligns the native host window backdrop with the active
-// flat-surface CSS tokens so launch never flashes a mismatched background.
+// flat-surface CSS tokens in src/styles/tokens.css so launch never flashes a mismatched background.
 func windowBackgroundColor(ui config.UIConfig) string {
 	light, dark := "#fafdfb", "#18221e" // bamboo default
 	switch ui.Palette {

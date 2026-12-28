@@ -65,28 +65,17 @@ func TestBookmarkService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 	}
 	apiSvc := NewBookmarkService(bmSvc)
 
-	assertJSON := func(label string, v any, want string) {
-		t.Helper()
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", label, err)
-		}
-		if string(raw) != want {
-			t.Fatalf("%s JSON = %s, want %s", label, raw, want)
-		}
-	}
-
 	sites, err := apiSvc.ListSites(ctx, bookmark.ListSitesInput{})
 	if err != nil {
 		t.Fatalf("ListSites: %v", err)
 	}
-	assertJSON("ListSites", sites, "[]")
+	assertJSON(t, "ListSites", sites, "[]")
 
 	searchRes, err := apiSvc.Search(ctx, bookmark.SearchInput{})
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	assertJSON("Search", searchRes, `{"items":[],"total":0}`)
+	assertJSON(t, "Search", searchRes, `{"items":[],"total":0}`)
 
 	inspected, err := apiSvc.InspectURL(ctx, "https://empty.dev/page")
 	if err != nil {
@@ -109,7 +98,7 @@ func TestBookmarkService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search(parentId): %v", err)
 	}
-	assertJSON("Search(parentId)", scopedSearch, `{"items":[],"total":0}`)
+	assertJSON(t, "Search(parentId)", scopedSearch, `{"items":[],"total":0}`)
 }
 
 func TestBookmarkService_EndToEnd(t *testing.T) {
@@ -225,4 +214,11 @@ func mustMarshal(t *testing.T, v any) string {
 		t.Fatalf("json.Marshal: %v", err)
 	}
 	return string(raw)
+}
+
+func assertJSON(t *testing.T, label string, v any, want string) {
+	t.Helper()
+	if got := mustMarshal(t, v); got != want {
+		t.Fatalf("%s JSON = %s, want %s", label, got, want)
+	}
 }

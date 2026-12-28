@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"quickstash/internal/config"
 	"quickstash/internal/db"
 )
 
@@ -123,4 +124,57 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 		t.Fatalf("reopen db after shutdown: %v", err)
 	}
 	_ = reopened.Close()
+}
+
+func TestWindowBackgroundColor(t *testing.T) {
+	tests := []struct {
+		name string
+		ui   config.UIConfig
+		want string
+	}{
+		{
+			name: "default bamboo system",
+			ui:   config.UIConfig{Theme: "system", Palette: "bamboo"},
+			want: "light-dark(#fafdfb, #18221e)",
+		},
+		{
+			name: "paper light",
+			ui:   config.UIConfig{Theme: "light", Palette: "paper"},
+			want: "#fcfaf4",
+		},
+		{
+			name: "indigo dark",
+			ui:   config.UIConfig{Theme: "dark", Palette: "indigo"},
+			want: "#181c25",
+		},
+		{
+			name: "unknown palette falls back to bamboo",
+			ui:   config.UIConfig{Theme: "dark", Palette: "unknown"},
+			want: "#18221e",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := windowBackgroundColor(tc.ui); got != tc.want {
+				t.Fatalf("windowBackgroundColor(%+v) = %q, want %q", tc.ui, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBootstrapRuntime_FailureRollsBackOpenedResources(t *testing.T) {
+	prevDefault := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prevDefault) })
+
+	dataDir := filepath.Join(t.TempDir(), "QuickStashData")
+	// Blocking quickstash.db with a directory forces db.Open to fail after logger init.
+	if err := os.MkdirAll(filepath.Join(dataDir, "quickstash.db"), 0o755); err != nil {
+		t.Fatalf("mkdir blocker db dir: %v", err)
+	}
+
+	app, err := bootstrapRuntime(dataDir)
+	if err == nil || app != nil {
+		t.Fatalf("bootstrapRuntime = (%v, %v), want (nil, error)", app, err)
+	}
 }
