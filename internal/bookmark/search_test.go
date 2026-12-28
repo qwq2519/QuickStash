@@ -278,3 +278,13 @@ func TestServiceSearch_LargeTagMatchSetIntersection(t *testing.T) {
 		t.Fatalf("large-set full return = (len=%d, total=%d, err=%v), want 53/53", len(allMatches.Items), allMatches.Total, err)
 	}
 }
+
+func TestSplitQueryTerms_CaseInsensitiveDedup(t *testing.T) {
+	fts, short := splitQueryTerms("Go go RUST rust 表情包 表情包 猫")
+	if !slices.Equal(fts, []string{"RUST", "表情包"}) {
+		t.Fatalf("fts terms = %v, want [RUST 表情包]", fts)
+	}
+	if !slices.Equal(short, []string{"Go", "猫"}) {
+		t.Fatalf("short terms = %v, want [Go 猫]", short)
+	}
+}

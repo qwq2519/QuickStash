@@ -105,15 +105,15 @@ func TestRepoCRUDAndConstraints(t *testing.T) {
 		t.Fatalf("update = (%+v, %v)", updated, err)
 	}
 
-	// Dedicated favicon update changes only favicon_key and updated_at.
-	if err := r.updateFaviconKey(ctx, q, site.ID, "github-v2.png", 250); err != nil {
+	// Dedicated favicon update changes only favicon_key and preserves updated_at.
+	if err := r.updateFaviconKey(ctx, q, site.ID, "github-v2.png"); err != nil {
 		t.Fatalf("updateFaviconKey: %v", err)
 	}
 	reloadedSite, err := r.getByID(ctx, q, site.ID)
-	if err != nil || reloadedSite.FaviconKey != "github-v2.png" || reloadedSite.UpdatedAt != 250 || reloadedSite.Title != "GitHub Inc" {
+	if err != nil || reloadedSite.FaviconKey != "github-v2.png" || reloadedSite.UpdatedAt != 200 || reloadedSite.Title != "GitHub Inc" {
 		t.Fatalf("reloadedSite after updateFaviconKey = (%+v, %v)", reloadedSite, err)
 	}
-	if err := r.updateFaviconKey(ctx, q, 99999, "missing.png", 250); !errors.Is(err, ErrNotFound) {
+	if err := r.updateFaviconKey(ctx, q, 99999, "missing.png"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("updateFaviconKey missing err = %v, want ErrNotFound", err)
 	}
 

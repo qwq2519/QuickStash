@@ -81,9 +81,10 @@ func (r *repo) update(ctx context.Context, exec db.DBTX, b Bookmark) (Bookmark, 
 	return r.getByID(ctx, exec, b.ID)
 }
 
-func (r *repo) updateFaviconKey(ctx context.Context, exec db.DBTX, id int64, faviconKey string, updatedAt int64) error {
-	const stmt = `UPDATE bookmarks SET favicon_key = ?, updated_at = ? WHERE id = ?;`
-	res, err := exec.ExecContext(ctx, stmt, faviconKey, updatedAt, id)
+func (r *repo) updateFaviconKey(ctx context.Context, exec db.DBTX, id int64, faviconKey string) error {
+	// Preserve updated_at so refreshing a cached site icon never reorders updated_desc lists.
+	const stmt = `UPDATE bookmarks SET favicon_key = ? WHERE id = ?;`
+	res, err := exec.ExecContext(ctx, stmt, faviconKey, id)
 	if err != nil {
 		return fmt.Errorf("update favicon key id=%d: %w", id, err)
 	}

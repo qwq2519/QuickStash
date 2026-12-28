@@ -430,7 +430,7 @@ func TestServiceSiteOnlyFaviconCreateUpdateAndRefresh(t *testing.T) {
 
 	var events []FaviconUpdatedEvent
 	ctx := context.Background()
-	svc, _, _ := newTestService(t, ServiceOptions{
+	svc, _, database := newTestService(t, ServiceOptions{
 		Fetcher:  fetcher,
 		IconsDir: iconsDir,
 		OnFaviconUpdated: func(ev FaviconUpdatedEvent) {
@@ -489,14 +489,17 @@ func TestServiceSiteOnlyFaviconCreateUpdateAndRefresh(t *testing.T) {
 		t.Fatalf("RefreshSiteFavicon(missing) err = %v, want ErrNotFound", err)
 	}
 
-	// 5. RefreshSiteFavicon updates favicon_key, removes stale old-extension icon file, and emits event.
+	// 5. RefreshSiteFavicon updates favicon_key, preserves updated_at, removes stale old-extension icon file, and emits event.
+	if _, err := database.SQL().ExecContext(ctx, `UPDATE bookmarks SET updated_at = 12345 WHERE id = ?;`, page1.ParentID); err != nil {
+		t.Fatalf("pin site updated_at: %v", err)
+	}
 	fetchMode.Store(1)
 	if err := svc.RefreshSiteFavicon(ctx, page1.ParentID); err != nil {
 		t.Fatalf("RefreshSiteFavicon(png): %v", err)
 	}
 	reloadedSite, err := svc.Get(ctx, page1.ParentID)
-	if err != nil || !strings.HasSuffix(reloadedSite.FaviconKey, ".png") {
-		t.Fatalf("reloaded site after png refresh = (%+v, %v)", reloadedSite, err)
+	if err != nil || !strings.HasSuffix(reloadedSite.FaviconKey, ".png") || reloadedSite.UpdatedAt != 12345 {
+		t.Fatalf("reloaded site after png refresh = (%+v, %v), want .png with updatedAt=12345", reloadedSite, err)
 	}
 	secondKey := reloadedSite.FaviconKey
 	if _, err := os.Stat(filepath.Join(iconsDir, firstKey)); !errors.Is(err, os.ErrNotExist) {
@@ -517,5 +520,19 @@ func TestServiceSiteOnlyFaviconCreateUpdateAndRefresh(t *testing.T) {
 	}
 	if len(events) != 3 || events[2].SiteID != page1.ParentID || events[2].FaviconKey != secondKey || events[2].Error == "" {
 		t.Fatalf("events after failed refresh = %+v, want preserved key + non-empty error", events)
+	}
+
+	// 7. Deleting the site root after removing its children cleans up its saved icon file on disk.
+	if err := svc.Delete(ctx, page1.ID, DeleteOptions{}); err != nil {
+		t.Fatalf("Delete page1: %v", err)
+	}
+	if err := svc.Delete(ctx, page2.ID, DeleteOptions{}); err != nil {
+		t.Fatalf("Delete page2: %v", err)
+	}
+	if err := svc.Delete(ctx, page1.ParentID, DeleteOptions{}); err != nil {
+		t.Fatalf("Delete site: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(iconsDir, secondKey)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected deleted site's icon %q to be removed, stat err = %v", secondKey, err)
 	}
 }

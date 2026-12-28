@@ -142,6 +142,57 @@ type FaviconUpdatedEvent struct {
 	Error      string `json:"error,omitempty"`
 }
 
+// --- Operation Inputs & Specific Results ---
+
+// URLInspectResult previews how a raw URL normalizes, whether it represents a bare
+// site root, which site root it maps to, and whether matching bookmarks already exist.
+type URLInspectResult struct {
+	NormalizedURL     string     `json:"normalizedUrl"`
+	Domain            string     `json:"domain"`
+	SiteURL           string     `json:"siteUrl"`
+	IsRootURL         bool       `json:"isRootUrl"`
+	HasDuplicate      bool       `json:"hasDuplicate"`
+	ExistingSite      *Bookmark  `json:"existingSite,omitempty"`
+	ExistingBookmarks []Bookmark `json:"existingBookmarks"`
+}
+
+// CreateBookmarkInput specifies fields for creating a bookmark (site root or child page).
+// When ParentID > 0, the bookmark is attached directly under that existing site root.
+// When ParentID == 0, the backend decides automatically from the normalized URL:
+// a bare root URL (no path/query/fragment) creates a site root, whereas a specific page URL
+// auto-attributes to (or auto-creates) its domain's site root and creates a child page.
+// Site favicons are fetched automatically by the backend when a new site root is created.
+type CreateBookmarkInput struct {
+	ParentID    int64    `json:"parentId"`
+	URL         string   `json:"url"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+}
+
+// UpdateBookmarkInput updates a bookmark's metadata, optional parent site attribution,
+// and optional direct tags. Site favicons are managed separately via RefreshSiteFavicon.
+// Leave ParentID 0 to keep the existing parent; set UpdateTags to true to replace direct tags.
+type UpdateBookmarkInput struct {
+	ID          int64    `json:"id"`
+	ParentID    int64    `json:"parentId"`
+	URL         string   `json:"url"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	UpdateTags  bool     `json:"updateTags"`
+	Tags        []string `json:"tags"`
+}
+
+// DeleteOptions controls optional cleanup behavior when deleting a bookmark.
+type DeleteOptions struct {
+	DeleteAttachments bool `json:"deleteAttachments"`
+}
+
+// ListSitesInput orders site roots (parent_id IS NULL).
+type ListSitesInput struct {
+	SortBy SortOrder `json:"sortBy"`
+}
+
 // --- Cross-Domain Contracts ---
 
 // TagStore defines the subset of tag.Service required by the bookmark domain.

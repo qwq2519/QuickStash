@@ -121,10 +121,11 @@ func splitQueryTerms(raw string) (ftsTerms, shortTerms []string) {
 
 	seen := make(map[string]struct{}, len(fields))
 	for _, term := range fields {
-		if _, dup := seen[term]; dup {
+		key := strings.ToLower(term)
+		if _, dup := seen[key]; dup {
 			continue
 		}
-		seen[term] = struct{}{}
+		seen[key] = struct{}{}
 		if utf8.RuneCountInString(term) >= 3 {
 			ftsTerms = append(ftsTerms, term)
 		} else {
