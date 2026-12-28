@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -281,5 +282,101 @@ func TestServer_IdempotentGracefulClose(t *testing.T) {
 	if err == nil {
 		_ = resp.Body.Close()
 		t.Fatal("expected request after Close to fail")
+	}
+}
+
+func TestServer_NilReceiverSafe(t *testing.T) {
+	var srv *Server
+	if srv.Addr() != "" {
+		t.Fatalf("nil Addr = %q, want empty", srv.Addr())
+	}
+	if srv.BaseURL() != "" {
+		t.Fatalf("nil BaseURL = %q, want empty", srv.BaseURL())
+	}
+	if srv.IconURL("a.png") != "" {
+		t.Fatalf("nil IconURL = %q, want empty", srv.IconURL("a.png"))
+	}
+	if srv.FileURL("2026/12/a.pdf") != "" {
+		t.Fatalf("nil FileURL = %q, want empty", srv.FileURL("2026/12/a.pdf"))
+	}
+	if err := srv.Close(context.Background()); err != nil {
+		t.Fatalf("nil Close = %v, want nil", err)
+	}
+}
+
+func TestServer_NonASCIIContentDispositionAndFilePathGuards(t *testing.T) {
+	srv, _, filesDir := startTestServer(t)
+
+	nestedDir := filepath.Join(filesDir, "2026", "12")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	const nonASCIIName = "测试报告.html"
+	if err := os.WriteFile(filepath.Join(nestedDir, nonASCIIName), []byte("<html>ok</html>"), 0o644); err != nil {
+		t.Fatalf("write non-ASCII html: %v", err)
+	}
+
+	client := &http.Client{}
+	t.Cleanup(client.CloseIdleConnections)
+
+	resp, err := client.Get(srv.FileURL("2026/12/" + nonASCIIName))
+	if err != nil {
+		t.Fatalf("GET non-ASCII html: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET non-ASCII html status = %d, want 200", resp.StatusCode)
+	}
+
+	cd := resp.Header.Get("Content-Disposition")
+	mediaType, params, err := mime.ParseMediaType(cd)
+	if err != nil {
+		t.Fatalf("ParseMediaType(%q): %v", cd, err)
+	}
+	if mediaType != "attachment" || params["filename"] != nonASCIIName {
+		t.Fatalf("Content-Disposition = (%q, %v), want attachment with filename=%q", mediaType, params, nonASCIIName)
+	}
+
+	// Encoded backslash (%5c), traversal, and NTFS ADS (:) must all be rejected with 400.
+	for _, bad := range []string{
+		srv.BaseURL() + "/files/2026%5c12/sample.bin",
+		srv.BaseURL() + "/files/%2e%2e/secret.txt",
+		srv.BaseURL() + "/files/2026/12/file.txt:stream",
+	} {
+		r, err := client.Get(bad)
+		if err != nil {
+			t.Fatalf("GET %s: %v", bad, err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Errorf("GET %s status = %d, want 400", bad, r.StatusCode)
+		}
+	}
+}
+
+func TestServer_EmptyRootsReturn404(t *testing.T) {
+	srv, err := Start(Options{})
+	if err != nil {
+		t.Fatalf("Start empty roots: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = srv.Close(context.Background())
+	})
+
+	client := &http.Client{}
+	t.Cleanup(client.CloseIdleConnections)
+
+	for _, target := range []string{
+		srv.IconURL("a.png"),
+		srv.FileURL("2026/12/a.pdf"),
+	} {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatalf("GET %s: %v", target, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", target, resp.StatusCode)
+		}
 	}
 }

@@ -2,7 +2,6 @@ package fileserver
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -63,12 +62,18 @@ func (s *Server) serveManagedFile(w http.ResponseWriter, r *http.Request, relPat
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	if isUntrustedActiveExt(filepath.Ext(target)) {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(target)))
+		disp := mime.FormatMediaType("attachment", map[string]string{
+			"filename": filepath.Base(target),
+		})
+		if disp == "" {
+			disp = "attachment"
+		}
+		w.Header().Set("Content-Disposition", disp)
 	}
 
 	serveRegularFile(w, r, target)
 }
-  
+
 // serveRegularFile opens the file, streams it via http.ServeContent (supporting Range 206
 // and If-Modified-Since 304), and closes the handle immediately on return so Windows never
 // holds locks on managed or external directories.

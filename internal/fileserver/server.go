@@ -41,8 +41,7 @@ type Server struct {
 	iconsDir string
 	filesDir string
 
-	listener net.Listener
-	httpSrv  *http.Server
+	httpSrv *http.Server
 
 	closeOnce sync.Once
 	closeErr  error
@@ -74,7 +73,6 @@ func Start(opts Options) (*Server, error) {
 		token:    token,
 		iconsDir: iconsDir,
 		filesDir: filesDir,
-		listener: ln,
 	}
 	srv.httpSrv = &http.Server{
 		Handler:           http.HandlerFunc(srv.serveHTTP),
@@ -166,12 +164,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reject malformed raw paths containing traversal segments before routing.
-	rawPath := r.URL.RawPath
-	if rawPath == "" {
-		rawPath = r.URL.Path
-	}
-	if strings.ContainsRune(r.URL.Path, '\x00') || strings.ContainsRune(rawPath, '\\') {
+	// Reject NUL bytes and Windows separators on the decoded path before routing
+	// so URL-encoded forms such as %5c are caught consistently at the entry point.
+	if strings.ContainsAny(r.URL.Path, "\\\x00") {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
