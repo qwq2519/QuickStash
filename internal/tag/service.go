@@ -100,7 +100,7 @@ func (s *Service) MergeTags(ctx context.Context, sourceID, targetID int64) (Tag,
 	if err != nil {
 		return Tag{}, err
 	}
-	if err := s.Reload(ctx); err != nil {
+	if err := s.Reload(context.WithoutCancel(ctx)); err != nil {
 		return Tag{}, fmt.Errorf("reload tag index after merge: %w", err)
 	}
 	return target, nil
@@ -115,7 +115,7 @@ func (s *Service) DeleteTag(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Reload(ctx); err != nil {
+	if err := s.Reload(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("reload tag index after delete: %w", err)
 	}
 	return nil
@@ -128,7 +128,7 @@ func (s *Service) PruneUnusedTags(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	if pruned > 0 {
-		if err := s.Reload(ctx); err != nil {
+		if err := s.Reload(context.WithoutCancel(ctx)); err != nil {
 			return 0, fmt.Errorf("reload tag index after prune: %w", err)
 		}
 	}

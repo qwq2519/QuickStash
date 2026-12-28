@@ -15,24 +15,6 @@ type indexSnapshot struct {
 	bookmarkTagIDs map[int64][]int64
 }
 
-type entityJoinSpec struct {
-	entityType EntityType
-	joinTable  string
-	entityCol  string
-	ownerQuery string
-}
-
-// entityJoinSpecs is the single source of truth for domain join tables and parent lookups.
-// Adding a new taggable entity (e.g. folder/media in MVP 2) updates bindings, merge, and delete together.
-var entityJoinSpecs = []entityJoinSpec{
-	{
-		entityType: EntityBookmark,
-		joinTable:  "bookmark_tags",
-		entityCol:  "bookmark_id",
-		ownerQuery: `SELECT COALESCE(parent_id, 0) FROM bookmarks WHERE id = ?;`,
-	},
-}
-
 type repo struct {
 	db *db.DB
 }
@@ -41,13 +23,11 @@ func newRepo(database *db.DB) *repo {
 	return &repo{db: database}
 }
 
-func lookupEntitySpec(et EntityType) (entityJoinSpec, error) {
-	for _, spec := range entityJoinSpecs {
-		if spec.entityType == et {
-			return spec, nil
-		}
+func requireSupportedEntity(et EntityType) error {
+	if et != EntityBookmark {
+		return fmt.Errorf("%w: %q", ErrInvalidEntityType, et)
 	}
-	return entityJoinSpec{}, fmt.Errorf("%w: %q", ErrInvalidEntityType, et)
+	return nil
 }
 
 // --- Snapshot ---
@@ -202,19 +182,19 @@ func (r *repo) mergeTagsTx(ctx context.Context, tx *sql.Tx, sourceID, targetID i
 		return Tag{}, err
 	}
 
-	// Rebind each join table with INSERT OR IGNORE to deduplicate entities that
-	// already carry both tags, then delete source rows and the source tag itself.
-	for _, spec := range entityJoinSpecs {
-		rebind := fmt.Sprintf(
-			`INSERT OR IGNORE INTO %s (%s, tag_id) SELECT %s, ? FROM %s WHERE tag_id = ?;`,
-			spec.joinTable, spec.entityCol, spec.entityCol, spec.joinTable,
-		)
-		if _, err := tx.ExecContext(ctx, rebind, targetID, sourceID); err != nil {
-			return Tag{}, fmt.Errorf("rebind %s from %d to %d: %w", spec.joinTable, sourceID, targetID, err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tag_id = ?;`, spec.joinTable), sourceID); err != nil {
-			return Tag{}, fmt.Errorf("clear %s for tag %d: %w", spec.joinTable, sourceID, err)
-		}
+	// Rebind with INSERT OR IGNORE to deduplicate entities that already carry both
+	// tags, then delete source rows and the source tag itself.
+	// TODO(media-library): rebind/clear additional entity join tables when MVP 2 adds folder/media tags.
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) SELECT bookmark_id, ? FROM bookmark_tags WHERE tag_id = ?;`,
+		targetID,
+		sourceID,
+	); err != nil {
+		return Tag{}, fmt.Errorf("rebind bookmark_tags from %d to %d: %w", sourceID, targetID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM bookmark_tags WHERE tag_id = ?;`, sourceID); err != nil {
+		return Tag{}, fmt.Errorf("clear bookmark_tags for tag %d: %w", sourceID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tags WHERE id = ?;`, sourceID); err != nil {
 		return Tag{}, fmt.Errorf("delete merged source tag %d: %w", sourceID, err)
@@ -223,11 +203,10 @@ func (r *repo) mergeTagsTx(ctx context.Context, tx *sql.Tx, sourceID, targetID i
 }
 
 func (r *repo) deleteTagTx(ctx context.Context, tx *sql.Tx, id int64) error {
-	// Schema runs with foreign_keys = OFF; clean up all join tables explicitly.
-	for _, spec := range entityJoinSpecs {
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tag_id = ?;`, spec.joinTable), id); err != nil {
-			return fmt.Errorf("delete %s for tag %d: %w", spec.joinTable, id, err)
-		}
+	// Schema runs with foreign_keys = OFF; clean up join rows explicitly.
+	// TODO(media-library): also delete from folder/media join tables once introduced.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM bookmark_tags WHERE tag_id = ?;`, id); err != nil {
+		return fmt.Errorf("delete bookmark_tags for tag %d: %w", id, err)
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM tags WHERE id = ?;`, id)
 	if err != nil {
@@ -244,6 +223,7 @@ func (r *repo) deleteTagTx(ctx context.Context, tx *sql.Tx, id int64) error {
 }
 
 func (r *repo) pruneUnusedTags(ctx context.Context, exec db.DBTX) (int64, error) {
+	// TODO(media-library): include NOT EXISTS checks for folder/media join tables once introduced.
 	const stmt = `
 		DELETE FROM tags
 		WHERE NOT EXISTS (SELECT 1 FROM bookmark_tags WHERE bookmark_tags.tag_id = tags.id);`
@@ -272,13 +252,13 @@ func (r *repo) setEntityTagsTx(
 	names []string,
 	now int64,
 ) ([]Tag, int64, error) {
-	spec, err := lookupEntitySpec(entityType)
-	if err != nil {
+	if err := requireSupportedEntity(entityType); err != nil {
 		return nil, 0, err
 	}
 
 	// Without SQLite foreign keys, verify the owner exists before writing join rows.
-	parentID, found, err := db.QueryOne(ctx, tx, spec.ownerQuery, db.ScanScalar[int64], entityID)
+	// TODO(media-library): branch by entityType when MVP 2 adds folder/media tag tables.
+	parentID, found, err := db.QueryOne(ctx, tx, `SELECT COALESCE(parent_id, 0) FROM bookmarks WHERE id = ?;`, db.ScanScalar[int64], entityID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("check %s id=%d existence: %w", entityType, entityID, err)
 	}
@@ -291,8 +271,8 @@ func (r *repo) setEntityTagsTx(
 		return nil, 0, err
 	}
 
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = ?;`, spec.joinTable, spec.entityCol), entityID); err != nil {
-		return nil, 0, fmt.Errorf("clear %s for %s=%d: %w", spec.joinTable, spec.entityCol, entityID, err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM bookmark_tags WHERE bookmark_id = ?;`, entityID); err != nil {
+		return nil, 0, fmt.Errorf("clear bookmark_tags for bookmark_id=%d: %w", entityID, err)
 	}
 
 	if len(tags) > 0 {
@@ -301,8 +281,8 @@ func (r *repo) setEntityTagsTx(
 			args = append(args, entityID, t.ID)
 		}
 		stmt := fmt.Sprintf(
-			`INSERT INTO %s (%s, tag_id) VALUES %s;`,
-			spec.joinTable, spec.entityCol, db.PairPlaceholders(len(tags)),
+			`INSERT INTO bookmark_tags (bookmark_id, tag_id) VALUES %s;`,
+			db.PairPlaceholders(len(tags)),
 		)
 		if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {
 			return nil, 0, fmt.Errorf("batch bind tags to %s %d: %w", entityType, entityID, err)
@@ -312,12 +292,11 @@ func (r *repo) setEntityTagsTx(
 }
 
 func (r *repo) deleteEntityTags(ctx context.Context, exec db.DBTX, entityType EntityType, entityID int64) error {
-	spec, err := lookupEntitySpec(entityType)
-	if err != nil {
+	if err := requireSupportedEntity(entityType); err != nil {
 		return err
 	}
-	if _, err := exec.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = ?;`, spec.joinTable, spec.entityCol), entityID); err != nil {
-		return fmt.Errorf("delete %s for %s=%d: %w", spec.joinTable, spec.entityCol, entityID, err)
+	if _, err := exec.ExecContext(ctx, `DELETE FROM bookmark_tags WHERE bookmark_id = ?;`, entityID); err != nil {
+		return fmt.Errorf("delete bookmark_tags for bookmark_id=%d: %w", entityID, err)
 	}
 	return nil
 }

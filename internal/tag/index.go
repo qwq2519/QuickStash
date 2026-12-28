@@ -112,10 +112,14 @@ func (idx *index) applyEntityTags(entityType EntityType, entityID, parentID int6
 	}
 
 	idx.mu.Lock()
-	if len(tags) > 0 {
-		for _, t := range tags {
+	dictChanged := false
+	for _, t := range tags {
+		if existing, ok := idx.tagsByID[t.ID]; !ok || existing != t {
 			idx.tagsByID[t.ID] = t
+			dictChanged = true
 		}
+	}
+	if dictChanged {
 		idx.rebuildSortedLocked()
 	}
 	if entityType == EntityBookmark {
