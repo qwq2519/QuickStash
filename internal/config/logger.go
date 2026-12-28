@@ -75,6 +75,7 @@ func InitLogger(opts LogOptions) (*Logger, error) {
 	}
 	// Open today's log file and prune expired files eagerly on startup so permission
 	// errors fail fast and retention stays bounded even on quiet runs.
+	// Safe to call unlocked before fw is exposed to slog or returned to callers.
 	now := nowFn()
 	if _, err := fw.ensureOpenLocked(now); err != nil {
 		return nil, err
@@ -131,15 +132,21 @@ func ModuleLogger(module string) *slog.Logger {
 
 // ParseLogLevel maps a case-insensitive level string to slog.Level, defaulting to slog.LevelInfo.
 func ParseLogLevel(raw string) slog.Level {
+	_, level := parseLogLevel(raw)
+	return level
+}
+
+// parseLogLevel is the single source of truth shared by config normalization and slog setup.
+func parseLogLevel(raw string) (string, slog.Level) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "debug":
-		return slog.LevelDebug
+		return "debug", slog.LevelDebug
 	case "warn", "warning":
-		return slog.LevelWarn
+		return "warn", slog.LevelWarn
 	case "error":
-		return slog.LevelError
+		return "error", slog.LevelError
 	default:
-		return slog.LevelInfo
+		return "info", slog.LevelInfo
 	}
 }
 
@@ -209,6 +216,8 @@ func (w *dailyFileWriter) ensureOpenLocked(now time.Time) (bool, error) {
 		_ = w.file.Sync()
 		_ = w.file.Close()
 		w.file = nil
+		w.currentDate = ""
+		w.filePath = ""
 	}
 
 	target := filepath.Join(w.dir, logFilePrefix+today+logFileExt)

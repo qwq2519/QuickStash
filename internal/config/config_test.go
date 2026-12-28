@@ -148,3 +148,75 @@ func TestUpdateUI_PreservesOtherFieldsAndValidates(t *testing.T) {
 		t.Fatal("expected error for invalid palette")
 	}
 }
+
+func TestNewPaths_RejectsEmptyRoot(t *testing.T) {
+	for _, raw := range []string{"", "   "} {
+		if _, err := NewPaths(raw); err == nil {
+			t.Fatalf("NewPaths(%q) expected error, got nil", raw)
+		}
+	}
+}
+
+func TestBootstrap_CorruptConfigPreservesOriginalFile(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "QuickStashData")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	cfgPath := filepath.Join(root, "config.toml")
+	corrupt := "[ui\ntheme = \"dark\"\n"
+	if err := os.WriteFile(cfgPath, []byte(corrupt), 0o644); err != nil {
+		t.Fatalf("write corrupt config: %v", err)
+	}
+
+	if _, _, err := Bootstrap(root); err == nil {
+		t.Fatal("Bootstrap expected parse error on corrupt config.toml")
+	}
+
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read config after failed Bootstrap: %v", err)
+	}
+	if string(after) != corrupt {
+		t.Fatalf("corrupt config was overwritten: got %q, want %q", string(after), corrupt)
+	}
+}
+
+func TestNormalizeConfig_LevelsAndFallbacks(t *testing.T) {
+	tests := []struct {
+		name string
+		in   Config
+		want Config
+	}{
+		{
+			name: "warning alias normalizes to warn",
+			in: Config{
+				UI:    UIConfig{Theme: " LIGHT ", Palette: " Indigo "},
+				Log:   LogConfig{Level: " WARNING ", RetentionDays: 10},
+				Tools: ToolsConfig{FFmpegPath: "  /bin/ffmpeg  ", ExternalPlayerPath: "  mpv  "},
+			},
+			want: Config{
+				UI:    UIConfig{Theme: "light", Palette: "indigo"},
+				Log:   LogConfig{Level: "warn", RetentionDays: 10},
+				Tools: ToolsConfig{FFmpegPath: "/bin/ffmpeg", ExternalPlayerPath: "mpv"},
+			},
+		},
+		{
+			name: "invalid values fall back to defaults",
+			in: Config{
+				UI:  UIConfig{Theme: "neon", Palette: "rainbow"},
+				Log: LogConfig{Level: "verbose", RetentionDays: 0},
+			},
+			want: DefaultConfig(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.in
+			normalizeConfig(&cfg)
+			if cfg != tc.want {
+				t.Fatalf("normalizeConfig(%+v) = %+v, want %+v", tc.in, cfg, tc.want)
+			}
+		})
+	}
+}

@@ -203,6 +203,10 @@ func Save(path string, cfg Config) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp config file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp config file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp config file: %w", err)
 	}
@@ -257,12 +261,7 @@ func normalizeConfig(cfg *Config) {
 	} else {
 		cfg.UI.Palette = "bamboo"
 	}
-	switch level := strings.ToLower(strings.TrimSpace(cfg.Log.Level)); level {
-	case "debug", "info", "warn", "error":
-		cfg.Log.Level = level
-	default:
-		cfg.Log.Level = "info"
-	}
+	cfg.Log.Level, _ = parseLogLevel(cfg.Log.Level)
 	if cfg.Log.RetentionDays <= 0 {
 		cfg.Log.RetentionDays = DefaultLogRetentionDays
 	}

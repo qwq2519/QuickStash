@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -147,5 +148,69 @@ func TestInitLogger_PrunesExpiredLogsOnly(t *testing.T) {
 		if exists != wantExist {
 			t.Fatalf("file %q exists=%v, want %v", name, exists, wantExist)
 		}
+	}
+}
+
+func TestParseLogLevel(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want slog.Level
+	}{
+		{raw: "debug", want: slog.LevelDebug},
+		{raw: " DEBUG ", want: slog.LevelDebug},
+		{raw: "info", want: slog.LevelInfo},
+		{raw: "warn", want: slog.LevelWarn},
+		{raw: "WARNING", want: slog.LevelWarn},
+		{raw: "error", want: slog.LevelError},
+		{raw: "unknown", want: slog.LevelInfo},
+		{raw: "", want: slog.LevelInfo},
+	}
+	for _, tc := range tests {
+		if got := ParseLogLevel(tc.raw); got != tc.want {
+			t.Fatalf("ParseLogLevel(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestDailyFileWriter_RotationFailureClearsStalePath(t *testing.T) {
+	logDir := t.TempDir()
+	var clock atomic.Value
+	clock.Store(time.Date(2026, 12, 19, 23, 59, 50, 0, time.Local))
+
+	logger := initTestLogger(t, LogOptions{
+		Dir:           logDir,
+		Level:         "info",
+		RetentionDays: 0, // also exercises fallback to DefaultLogRetentionDays
+		Now:           func() time.Time { return clock.Load().(time.Time) },
+	})
+	if logger.writer.retentionDays != DefaultLogRetentionDays {
+		t.Fatalf("retentionDays = %d, want %d", logger.writer.retentionDays, DefaultLogRetentionDays)
+	}
+
+	// Block next day's log file path with a directory so os.OpenFile fails deterministically.
+	blockerDir := filepath.Join(logDir, "quickstash-2026-12-20.log")
+	if err := os.Mkdir(blockerDir, 0o755); err != nil {
+		t.Fatalf("create blocker directory: %v", err)
+	}
+
+	clock.Store(time.Date(2026, 12, 20, 0, 0, 1, 0, time.Local))
+	if _, err := logger.writer.Write([]byte("day two\n")); err == nil {
+		t.Fatal("expected Write to fail when rotation target is a directory")
+	}
+	if got := logger.CurrentFile(); got != "" {
+		t.Fatalf("CurrentFile() after failed rotation = %q, want empty", got)
+	}
+}
+
+func TestDailyFileWriter_WriteAfterCloseReturnsErrClosed(t *testing.T) {
+	logger := initTestLogger(t, LogOptions{
+		Dir:   t.TempDir(),
+		Level: "info",
+	})
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close returned error: %v", err)
+	}
+	if _, err := logger.writer.Write([]byte("after close\n")); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Write after Close error = %v, want os.ErrClosed", err)
 	}
 }
