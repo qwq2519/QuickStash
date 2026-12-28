@@ -122,7 +122,7 @@ func (r *repo) countOrphanedRecords(ctx context.Context, q db.DBTX) (int, error)
 	count, _, err := db.QueryOne(
 		ctx,
 		q,
-		`SELECT COUNT(*) FROM attachments WHERE bookmark_id NOT IN (SELECT id FROM bookmarks);`,
+		`SELECT COUNT(*) FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.id = a.bookmark_id);`,
 		scanInt,
 	)
 	if err != nil {
@@ -197,7 +197,7 @@ func (r *repo) deleteByBookmark(ctx context.Context, exec db.DBTX, bookmarkID in
 }
 
 func (r *repo) deleteOrphanedRecords(ctx context.Context, exec db.DBTX) (int, error) {
-	res, err := exec.ExecContext(ctx, `DELETE FROM attachments WHERE bookmark_id NOT IN (SELECT id FROM bookmarks);`)
+	res, err := exec.ExecContext(ctx, `DELETE FROM attachments WHERE NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.id = attachments.bookmark_id);`)
 	if err != nil {
 		return 0, fmt.Errorf("delete orphaned attachment records: %w", err)
 	}

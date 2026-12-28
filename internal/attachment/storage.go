@@ -1,6 +1,7 @@
 package attachment
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -33,7 +34,10 @@ type copiedFile struct {
 // copyFileToManaged atomically copies a single source file into QuickStashData/files/YYYY/MM/
 // using a human-readable, collision-resistant filename. Both source and destination file handles
 // are closed before returning so Windows never retains locks on source or managed folders.
-func copyFileToManaged(srcPath, dataDir, filesDir string, now time.Time) (copiedFile, error) {
+func copyFileToManaged(ctx context.Context, srcPath, dataDir, filesDir string, now time.Time) (copiedFile, error) {
+	if err := ctx.Err(); err != nil {
+		return copiedFile{}, err
+	}
 	cleanedSrc := strings.TrimSpace(srcPath)
 	if cleanedSrc == "" {
 		return copiedFile{}, fmt.Errorf("%w: empty source path", ErrInvalidFile)
@@ -70,7 +74,7 @@ func copyFileToManaged(srcPath, dataDir, filesDir string, now time.Time) (copied
 	}
 	dstPath := filepath.Join(targetDir, storedName)
 
-	written, sniffBuf, err := writeTempAndRename(src, targetDir, dstPath)
+	written, sniffBuf, err := writeTempAndRename(ctx, src, targetDir, dstPath)
 	if err != nil {
 		return copiedFile{}, err
 	}
@@ -90,9 +94,9 @@ func copyFileToManaged(srcPath, dataDir, filesDir string, now time.Time) (copied
 	}, nil
 }
 
-// writeTempAndRename streams r into a temp file inside targetDir, closes the handle,
+// writeTempAndRename streams r into a temp file inside targetDir, syncs and closes the handle,
 // and atomically renames it to dstPath. Returns bytes written and the leading 512 bytes for MIME sniffing.
-func writeTempAndRename(r io.Reader, targetDir, dstPath string) (int64, []byte, error) {
+func writeTempAndRename(ctx context.Context, r io.Reader, targetDir, dstPath string) (int64, []byte, error) {
 	tmp, err := os.CreateTemp(targetDir, "att-*.tmp")
 	if err != nil {
 		return 0, nil, fmt.Errorf("create temp attachment file: %w", err)
@@ -105,10 +109,14 @@ func writeTempAndRename(r io.Reader, targetDir, dstPath string) (int64, []byte, 
 		}
 	}()
 
+	cr := contextReader{ctx: ctx, r: r}
 	var sniff [512]byte
-	sniffN, readErr := io.ReadFull(r, sniff[:])
+	sniffN, readErr := io.ReadFull(cr, sniff[:])
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		_ = tmp.Close()
+		if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
+			return 0, nil, readErr
+		}
 		return 0, nil, fmt.Errorf("read source attachment header: %w", readErr)
 	}
 
@@ -123,14 +131,21 @@ func writeTempAndRename(r io.Reader, targetDir, dstPath string) (int64, []byte, 
 	}
 
 	if readErr == nil {
-		restN, err := io.Copy(tmp, r)
+		restN, err := io.Copy(tmp, cr)
 		written += restN
 		if err != nil {
 			_ = tmp.Close()
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return 0, nil, err
+			}
 			return 0, nil, fmt.Errorf("copy attachment bytes: %w", err)
 		}
 	}
 
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return 0, nil, fmt.Errorf("sync temp attachment file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return 0, nil, fmt.Errorf("close temp attachment file: %w", err)
 	}
@@ -139,6 +154,18 @@ func writeTempAndRename(r io.Reader, targetDir, dstPath string) (int64, []byte, 
 	}
 	cleanup = false
 	return written, sniff[:sniffN], nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // resolveManagedPath converts a stored rel_path (relative to dataDir) into an absolute path
@@ -197,7 +224,10 @@ func removeManagedFile(dataDir, filesDir, relPath string) (bool, int64) {
 
 // scanDiskOrphans walks filesDir and returns regular files whose DataDir-relative path
 // is not present in referenced (including leftover temp files).
-func scanDiskOrphans(dataDir, filesDir string, referenced map[string]struct{}) ([]OrphanFile, int64, error) {
+func scanDiskOrphans(ctx context.Context, dataDir, filesDir string, referenced map[string]struct{}) ([]OrphanFile, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	if _, err := os.Stat(filesDir); errors.Is(err, fs.ErrNotExist) {
 		return []OrphanFile{}, 0, nil
 	} else if err != nil {
@@ -211,6 +241,9 @@ func scanDiskOrphans(dataDir, filesDir string, referenced map[string]struct{}) (
 	var totalBytes int64
 
 	err := filepath.WalkDir(baseFiles, func(path string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return walkErr
 		}

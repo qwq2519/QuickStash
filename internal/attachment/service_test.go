@@ -5,10 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"quickstash/internal/db"
 )
@@ -135,11 +138,11 @@ func TestServiceAddListUpdateResolveAndDelete(t *testing.T) {
 	}
 
 	// Invalid source in a batch rolls back already-copied files in that batch.
-	beforeScan, _, _ := scanDiskOrphans(dataDir, filesDir, map[string]struct{}{})
+	beforeScan, _, _ := scanDiskOrphans(ctx, dataDir, filesDir, map[string]struct{}{})
 	if _, err := svc.AddFiles(ctx, siteID, []string{pdfSrc, filepath.Join(srcDir, "missing.bin")}); !errors.Is(err, ErrInvalidFile) {
 		t.Fatalf("AddFiles with missing item err = %v, want ErrInvalidFile", err)
 	}
-	afterScan, _, _ := scanDiskOrphans(dataDir, filesDir, map[string]struct{}{})
+	afterScan, _, _ := scanDiskOrphans(ctx, dataDir, filesDir, map[string]struct{}{})
 	if len(afterScan) != len(beforeScan) {
 		t.Fatalf("failed AddFiles leaked disk files: before=%d after=%d", len(beforeScan), len(afterScan))
 	}
@@ -260,5 +263,219 @@ func TestServiceBookmarkHookAndOrphanCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(dataDir); err != nil {
 		t.Fatalf("dataDir must still exist: %v", err)
+	}
+}
+
+func TestServiceAddFiles_ZeroByteFileAndPathGuards(t *testing.T) {
+	ctx := context.Background()
+	svc, database, dataDir, filesDir := newTestAttachmentEnv(t)
+	siteID := seedBookmarkRow(t, database, "empty.dev", "https://empty.dev")
+
+	emptySrc := filepath.Join(t.TempDir(), "empty.dat")
+	if err := os.WriteFile(emptySrc, nil, 0o644); err != nil {
+		t.Fatalf("write empty file: %v", err)
+	}
+
+	added, err := svc.AddFiles(ctx, siteID, []string{emptySrc})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("AddFiles(0-byte) = (%+v, %v), want 1 item", added, err)
+	}
+	if added[0].FileSize != 0 || added[0].MimeType != "application/octet-stream" {
+		t.Fatalf("0-byte attachment = %+v, want size=0 mime=application/octet-stream", added[0])
+	}
+	resolved, err := svc.ResolveFilePath(ctx, added[0].ID)
+	if err != nil {
+		t.Fatalf("ResolveFilePath(0-byte): %v", err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("stat 0-byte managed file = (%v, %v)", info, err)
+	}
+
+	// Verify lexical traversal and symlink escape rejections in resolveManagedPath.
+	for _, bad := range []string{
+		"",
+		"/etc/passwd",
+		"files/../config.toml",
+		`files\2026\12\a.txt`,
+		"files/2026/12/a.txt:stream",
+		"other/2026/12/a.txt",
+	} {
+		if _, err := resolveManagedPath(dataDir, filesDir, bad); !errors.Is(err, ErrPathOutsideRoot) {
+			t.Errorf("resolveManagedPath(%q) err = %v, want ErrPathOutsideRoot", bad, err)
+		}
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	linkPath := filepath.Join(filesDir, "escape.txt")
+	if os.Symlink(outsideFile, linkPath) == nil {
+		if _, err := resolveManagedPath(dataDir, filesDir, "files/escape.txt"); !errors.Is(err, ErrPathOutsideRoot) {
+			t.Fatalf("resolveManagedPath symlink escape err = %v, want ErrPathOutsideRoot", err)
+		}
+	}
+}
+
+func TestMaintenanceGate_ExclusionAndCancel(t *testing.T) {
+	var gate maintenanceGate
+	ctx := context.Background()
+
+	// Multiple imports can hold the gate concurrently.
+	if err := gate.acquireImport(ctx); err != nil {
+		t.Fatalf("first acquireImport: %v", err)
+	}
+	if err := gate.acquireImport(ctx); err != nil {
+		t.Fatalf("second acquireImport: %v", err)
+	}
+
+	// Maintenance blocks until active imports release, and honors ctx cancellation.
+	cancelCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	if err := gate.acquireMaintenance(cancelCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquireMaintenance with timeout = %v, want DeadlineExceeded", err)
+	}
+
+	// After the canceled waiter leaves, a new import must not be starved or deadlocked.
+	if err := gate.acquireImport(ctx); err != nil {
+		t.Fatalf("acquireImport after canceled maintenance: %v", err)
+	}
+	gate.releaseImport()
+
+	// Start a real maintenance waiter, then release both active imports.
+	maintAcquired := make(chan error, 1)
+	go func() {
+		maintAcquired <- gate.acquireMaintenance(ctx)
+	}()
+
+	gate.releaseImport()
+	select {
+	case err := <-maintAcquired:
+		t.Fatalf("maintenance acquired while one import still active: err=%v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	gate.releaseImport()
+	select {
+	case err := <-maintAcquired:
+		if err != nil {
+			t.Fatalf("acquireMaintenance failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("maintenance did not acquire after all imports released")
+	}
+
+	// While maintenance is running, imports wait and honor cancellation.
+	impCancelCtx, impCancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer impCancel()
+	if err := gate.acquireImport(impCancelCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquireImport while maintenance active = %v, want DeadlineExceeded", err)
+	}
+
+	gate.releaseMaintenance()
+	if err := gate.acquireImport(ctx); err != nil {
+		t.Fatalf("acquireImport after releaseMaintenance: %v", err)
+	}
+	gate.releaseImport()
+}
+
+func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
+	ctx := context.Background()
+	svc, database, _, filesDir := newTestAttachmentEnv(t)
+	siteID := seedBookmarkRow(t, database, "race.dev", "https://race.dev")
+
+	srcDir := t.TempDir()
+	const importRounds = 12
+	srcFiles := make([]string, importRounds)
+	for i := range importRounds {
+		p := filepath.Join(srcDir, fmt.Sprintf("doc-%02d.bin", i))
+		payload := bytes.Repeat([]byte{byte('a' + i%26)}, 8192)
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatalf("write src %d: %v", i, err)
+		}
+		srcFiles[i] = p
+	}
+
+	// Seed a real orphan so CleanOrphans actually performs disk deletion concurrently.
+	orphanPath := filepath.Join(filesDir, "2026", "12", "deadbeef_orphan.txt")
+	if err := os.MkdirAll(filepath.Dir(orphanPath), 0o755); err != nil {
+		t.Fatalf("mkdir orphan dir: %v", err)
+	}
+	if err := os.WriteFile(orphanPath, []byte("orphan"), 0o644); err != nil {
+		t.Fatalf("write orphan: %v", err)
+	}
+
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		created   []Attachment
+		firstErr  error
+		recordErr = func(err error) {
+			mu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			mu.Unlock()
+		}
+	)
+
+	// Concurrent importers.
+	for i := range importRounds {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			atts, err := svc.AddFiles(ctx, siteID, []string{srcFiles[idx]})
+			if err != nil {
+				recordErr(fmt.Errorf("AddFiles %d: %w", idx, err))
+				return
+			}
+			mu.Lock()
+			created = append(created, atts...)
+			mu.Unlock()
+		}(i)
+	}
+
+	// Concurrent orphan cleaners and scanners.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := svc.ScanOrphans(ctx); err != nil {
+				recordErr(fmt.Errorf("ScanOrphans: %w", err))
+			}
+			if _, err := svc.CleanOrphans(ctx); err != nil {
+				recordErr(fmt.Errorf("CleanOrphans: %w", err))
+			}
+		}()
+	}
+
+	wg.Wait()
+	if firstErr != nil {
+		t.Fatalf("concurrent run failed: %v", firstErr)
+	}
+	if len(created) != importRounds {
+		t.Fatalf("created %d attachments, want %d", len(created), importRounds)
+	}
+
+	// Every imported attachment must still exist on disk with intact size.
+	for _, att := range created {
+		resolved, err := svc.ResolveFilePath(ctx, att.ID)
+		if err != nil {
+			t.Fatalf("attachment id=%d (%s) lost after concurrent CleanOrphans: %v", att.ID, att.RelPath, err)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || info.Size() != 8192 {
+			t.Fatalf("attachment id=%d file corrupted: info=%v err=%v", att.ID, info, err)
+		}
+	}
+
+	// Real orphan must have been cleaned and no leftover orphans should remain.
+	if _, err := os.Stat(orphanPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected seeded orphan to be removed, stat err=%v", err)
+	}
+	report, err := svc.ScanOrphans(ctx)
+	if err != nil || report.OrphanedRecords != 0 || len(report.OrphanedFiles) != 0 {
+		t.Fatalf("final ScanOrphans = (%+v, %v), want completely clean", report, err)
 	}
 }

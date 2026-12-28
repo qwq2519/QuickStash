@@ -21,6 +21,7 @@ type Service struct {
 	repo     *repo
 	dataDir  string
 	filesDir string
+	gate     maintenanceGate
 }
 
 // NewService constructs an attachment Service backed by database and managed file directories.
@@ -76,6 +77,13 @@ func (s *Service) AddFiles(ctx context.Context, bookmarkID int64, localPaths []s
 		return []Attachment{}, nil
 	}
 
+	// Hold a shared import slot across disk copy + DB commit so concurrent
+	// ScanOrphans/CleanOrphans never treat in-flight files as disk orphans.
+	if err := s.gate.acquireImport(ctx); err != nil {
+		return nil, err
+	}
+	defer s.gate.releaseImport()
+
 	nowTime := time.Now()
 	copied := make([]copiedFile, 0, len(localPaths))
 	rollbackDisk := func() {
@@ -89,7 +97,7 @@ func (s *Service) AddFiles(ctx context.Context, bookmarkID int64, localPaths []s
 			rollbackDisk()
 			return nil, err
 		}
-		cf, err := copyFileToManaged(rawPath, s.dataDir, s.filesDir, nowTime)
+		cf, err := copyFileToManaged(ctx, rawPath, s.dataDir, s.filesDir, nowTime)
 		if err != nil {
 			rollbackDisk()
 			return nil, err
@@ -194,6 +202,11 @@ func (s *Service) ResolveFilePath(ctx context.Context, id int64) (string, error)
 // ScanOrphans performs a read-only audit of orphaned attachment DB rows and unreferenced
 // files under QuickStashData/files/.
 func (s *Service) ScanOrphans(ctx context.Context) (OrphanReport, error) {
+	if err := s.gate.acquireMaintenance(ctx); err != nil {
+		return OrphanReport{}, err
+	}
+	defer s.gate.releaseMaintenance()
+
 	orphanedRecords, err := s.repo.countOrphanedRecords(ctx, s.db.SQL())
 	if err != nil {
 		return OrphanReport{}, err
@@ -202,7 +215,7 @@ func (s *Service) ScanOrphans(ctx context.Context) (OrphanReport, error) {
 	if err != nil {
 		return OrphanReport{}, err
 	}
-	orphanedFiles, totalBytes, err := scanDiskOrphans(s.dataDir, s.filesDir, activePaths)
+	orphanedFiles, totalBytes, err := scanDiskOrphans(ctx, s.dataDir, s.filesDir, activePaths)
 	if err != nil {
 		return OrphanReport{}, err
 	}
@@ -216,6 +229,11 @@ func (s *Service) ScanOrphans(ctx context.Context) (OrphanReport, error) {
 // CleanOrphans deletes orphaned attachment rows and unreferenced files under QuickStashData/files/.
 // TODO(async-task): offload large orphan cleanup to internal/task with progress updates if needed.
 func (s *Service) CleanOrphans(ctx context.Context) (CleanOrphansResult, error) {
+	if err := s.gate.acquireMaintenance(ctx); err != nil {
+		return CleanOrphansResult{}, err
+	}
+	defer s.gate.releaseMaintenance()
+
 	var (
 		removedRecords int
 		activePaths    map[string]struct{}
@@ -233,7 +251,7 @@ func (s *Service) CleanOrphans(ctx context.Context) (CleanOrphansResult, error) 
 		return CleanOrphansResult{}, err
 	}
 
-	orphanedFiles, _, err := scanDiskOrphans(s.dataDir, s.filesDir, activePaths)
+	orphanedFiles, _, err := scanDiskOrphans(ctx, s.dataDir, s.filesDir, activePaths)
 	if err != nil {
 		return CleanOrphansResult{RemovedRecords: removedRecords}, err
 	}
