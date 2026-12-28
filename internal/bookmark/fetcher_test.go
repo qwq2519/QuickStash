@@ -290,3 +290,96 @@ func TestService_FetchPageMeta(t *testing.T) {
 		t.Fatalf("FetchPageMeta = (%+v, %v)", meta, err)
 	}
 }
+
+func TestHTMLFetcher_LegacyCharsetSVGRedirectCapAndHostGuard(t *testing.T) {
+	// Raw GBK bytes for "中文测试" (D6 D0 CE C4 B2 E2 CA D4) to test charset decoding without extra test deps.
+	gbkTitle := []byte{0xD6, 0xD0, 0xCE, 0xC4, 0xB2, 0xE2, 0xCA, 0xD4}
+	svgPayload := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle r="6"/></svg>`)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/gbk-header", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=gbk")
+		_, _ = w.Write([]byte("<html><head><title>"))
+		_, _ = w.Write(gbkTitle)
+		_, _ = w.Write([]byte("</title></head><body>ok</body></html>"))
+	})
+	mux.HandleFunc("/gbk-meta", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><meta charset="gbk"><title>`))
+		_, _ = w.Write(gbkTitle)
+		_, _ = w.Write([]byte(`</title><meta name="description" content="`))
+		_, _ = w.Write(gbkTitle)
+		_, _ = w.Write([]byte(`"></head><body>ok</body></html>`))
+	})
+	mux.HandleFunc("/svg-site", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><link rel="icon" href="/logo.svg"></head></html>`))
+	})
+	mux.HandleFunc("/logo.svg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		_, _ = w.Write(svgPayload)
+	})
+	mux.HandleFunc("/loop", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	})
+	mux.HandleFunc("/body-stop", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><title>MustNotParseBodyTitle</title></body></html>`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	iconsDir := t.TempDir()
+	// Use default HTTP client (no HTTPClient override) so CheckRedirect limit is exercised too.
+	fetcher := NewHTMLFetcher(FetcherOptions{
+		IconsDir:         iconsDir,
+		IconFallbackURLs: []string{},
+	})
+
+	for _, path := range []string{"/gbk-header", "/gbk-meta"} {
+		parsed, _ := NormalizeURL(srv.URL + path)
+		meta, err := fetcher.FetchPageMeta(context.Background(), parsed)
+		if err != nil || meta.FetchError != "" || meta.Title != "中文测试" {
+			t.Fatalf("FetchPageMeta(%s) = (%+v, %v), want Title=中文测试", path, meta, err)
+		}
+		if path == "/gbk-meta" && meta.Description != "中文测试" {
+			t.Fatalf("FetchPageMeta(%s) Description = %q, want 中文测试", path, meta.Description)
+		}
+	}
+
+	// SVG favicon detection and atomic save.
+	svgParsed, _ := NormalizeURL(srv.URL + "/svg-site")
+	svgRes, err := fetcher.FetchFavicon(context.Background(), svgParsed)
+	if err != nil || svgRes.FetchError != "" || !strings.HasSuffix(svgRes.FaviconKey, ".svg") {
+		t.Fatalf("FetchFavicon(svg) = (%+v, %v), want .svg", svgRes, err)
+	}
+	savedSVG, err := os.ReadFile(filepath.Join(iconsDir, svgRes.FaviconKey))
+	if err != nil || !bytes.Equal(savedSVG, svgPayload) {
+		t.Fatalf("saved SVG mismatch: err=%v len=%d", err, len(savedSVG))
+	}
+
+	// Redirect loop is capped by defaultMaxRedirects without hard error.
+	loopParsed, _ := NormalizeURL(srv.URL + "/loop")
+	loopMeta, err := fetcher.FetchPageMeta(context.Background(), loopParsed)
+	if err != nil || loopMeta.FetchError == "" {
+		t.Fatalf("FetchPageMeta(loop) = (%+v, %v), want non-blocking redirect FetchError", loopMeta, err)
+	}
+
+	// Streaming parser stops immediately at <body> without reading body <title>.
+	bodyParsed, _ := NormalizeURL(srv.URL + "/body-stop")
+	bodyMeta, err := fetcher.FetchPageMeta(context.Background(), bodyParsed)
+	if err != nil || bodyMeta.Title != "" {
+		t.Fatalf("FetchPageMeta(body-stop) = (%+v, %v), want empty title", bodyMeta, err)
+	}
+
+	// Private/intranet host guard rejects RFC-reserved private suffixes.
+	for _, host := range []string{"localhost", "app.localhost", "nas.local", "db.internal", "router.lan", "printer.home.arpa", "192.168.1.1", "intranet"} {
+		if isPublicDomainHost(host) {
+			t.Errorf("isPublicDomainHost(%q) = true, want false", host)
+		}
+	}
+	if !isPublicDomainHost("example.com") {
+		t.Error("isPublicDomainHost(example.com) = false, want true")
+	}
+}
