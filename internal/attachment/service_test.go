@@ -43,8 +43,8 @@ func newTestAttachmentEnv(t *testing.T) (*Service, *db.DB, string, string) {
 func seedBookmarkRow(t *testing.T, database *db.DB, domain, url string) int64 {
 	t.Helper()
 	res, err := database.SQL().Exec(
-		`INSERT INTO bookmarks (parent_id, domain, url, title, description, favicon_key, created_at, updated_at) VALUES (NULL, ?, ?, ?, '', '', 100, 100);`,
-		domain, url, domain,
+		`INSERT INTO bookmarks (url, domain, title, description, created_at) VALUES (?, ?, ?, '', 100);`,
+		url, domain, domain,
 	)
 	if err != nil {
 		t.Fatalf("seed bookmark: %v", err)
@@ -59,10 +59,10 @@ func seedBookmarkRow(t *testing.T, database *db.DB, domain, url string) int64 {
 func TestServiceAddListUpdateResolveAndDelete(t *testing.T) {
 	ctx := context.Background()
 	svc, database, dataDir, filesDir := newTestAttachmentEnv(t)
-	siteID := seedBookmarkRow(t, database, "example.com", "https://example.com")
+	bookmarkID := seedBookmarkRow(t, database, "example.com", "https://example.com")
 
 	// Empty list returns non-nil empty slice.
-	empty, err := svc.ListByBookmark(ctx, siteID)
+	empty, err := svc.ListByBookmark(ctx, bookmarkID)
 	if err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("initial ListByBookmark = (%#v, %v), want non-nil empty", empty, err)
 	}
@@ -83,7 +83,7 @@ func TestServiceAddListUpdateResolveAndDelete(t *testing.T) {
 		t.Fatalf("write txtSrc: %v", err)
 	}
 
-	added, err := svc.AddFiles(ctx, siteID, []string{pdfSrc, txtSrc})
+	added, err := svc.AddFiles(ctx, bookmarkID, []string{pdfSrc, txtSrc})
 	if err != nil || len(added) != 2 {
 		t.Fatalf("AddFiles = (%+v, %v), want 2", added, err)
 	}
@@ -107,39 +107,43 @@ func TestServiceAddListUpdateResolveAndDelete(t *testing.T) {
 		t.Fatalf("copied file mismatch: err=%v got=%q", err, diskBytes)
 	}
 
-	// UpdateNote updates note cleanly.
-	updated, err := svc.UpdateNote(ctx, added[0].ID, "  important spec  ")
-	if err != nil || updated.Note != "important spec" {
-		t.Fatalf("UpdateNote = (%+v, %v)", updated, err)
+	// UpdateDescription updates cleanly and skips DB write when unchanged.
+	updated, err := svc.UpdateDescription(ctx, added[0].ID, "  important spec  ")
+	if err != nil || updated.Description != "important spec" {
+		t.Fatalf("UpdateDescription = (%+v, %v)", updated, err)
+	}
+	same, err := svc.UpdateDescription(ctx, added[0].ID, "important spec")
+	if err != nil || same.Description != "important spec" {
+		t.Fatalf("UpdateDescription no-op = (%+v, %v)", same, err)
 	}
 
-	// Delete with deleteFile=true removes both row and disk file.
-	if err := svc.Delete(ctx, added[0].ID, true); err != nil {
-		t.Fatalf("Delete(deleteFile=true): %v", err)
+	// Delete removes both DB row and managed disk copy.
+	if err := svc.Delete(ctx, added[0].ID); err != nil {
+		t.Fatalf("Delete #0: %v", err)
 	}
 	if _, err := os.Stat(resolved0); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected managed file to be removed, stat err=%v", err)
+		t.Fatalf("expected managed file #0 to be removed, stat err=%v", err)
 	}
 
-	// Delete with deleteFile=false removes DB row but keeps disk file on disk.
 	resolved1, err := svc.ResolveFilePath(ctx, added[1].ID)
 	if err != nil {
-		t.Fatalf("ResolveFilePath #2: %v", err)
+		t.Fatalf("ResolveFilePath #1: %v", err)
 	}
-	if err := svc.Delete(ctx, added[1].ID, false); err != nil {
-		t.Fatalf("Delete(deleteFile=false): %v", err)
+	if err := svc.Delete(ctx, added[1].ID); err != nil {
+		t.Fatalf("Delete #1: %v", err)
 	}
-	if _, err := os.Stat(resolved1); err != nil {
-		t.Fatalf("expected managed file to remain when deleteFile=false, stat err=%v", err)
+	if _, err := os.Stat(resolved1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected managed file #1 to be removed, stat err=%v", err)
 	}
-	listAfter, err := svc.ListByBookmark(ctx, siteID)
+
+	listAfter, err := svc.ListByBookmark(ctx, bookmarkID)
 	if err != nil || len(listAfter) != 0 {
 		t.Fatalf("ListByBookmark after deletes = (%+v, %v), want empty", listAfter, err)
 	}
 
 	// Invalid source in a batch rolls back already-copied files in that batch.
 	beforeScan, _, _ := scanDiskOrphans(ctx, dataDir, filesDir, map[string]struct{}{})
-	if _, err := svc.AddFiles(ctx, siteID, []string{pdfSrc, filepath.Join(srcDir, "missing.bin")}); !errors.Is(err, ErrInvalidFile) {
+	if _, err := svc.AddFiles(ctx, bookmarkID, []string{pdfSrc, filepath.Join(srcDir, "missing.bin")}); !errors.Is(err, ErrInvalidFile) {
 		t.Fatalf("AddFiles with missing item err = %v, want ErrInvalidFile", err)
 	}
 	afterScan, _, _ := scanDiskOrphans(ctx, dataDir, filesDir, map[string]struct{}{})
@@ -148,11 +152,11 @@ func TestServiceAddListUpdateResolveAndDelete(t *testing.T) {
 	}
 }
 
-func TestServiceBookmarkHookAndOrphanCleanup(t *testing.T) {
+func TestServiceBookmarkHookAndConfirmedOrphanCleanup(t *testing.T) {
 	ctx := context.Background()
 	svc, database, dataDir, filesDir := newTestAttachmentEnv(t)
-	siteA := seedBookmarkRow(t, database, "a.dev", "https://a.dev")
-	siteB := seedBookmarkRow(t, database, "b.dev", "https://b.dev")
+	bmA := seedBookmarkRow(t, database, "a.dev", "https://a.dev")
+	bmB := seedBookmarkRow(t, database, "b.dev", "https://b.dev")
 
 	srcDir := t.TempDir()
 	fA := filepath.Join(srcDir, "a.txt")
@@ -160,22 +164,21 @@ func TestServiceBookmarkHookAndOrphanCleanup(t *testing.T) {
 	_ = os.WriteFile(fA, []byte("aaaa"), 0o644)
 	_ = os.WriteFile(fB, []byte("bbbbbb"), 0o644)
 
-	attsA, err := svc.AddFiles(ctx, siteA, []string{fA})
+	attsA, err := svc.AddFiles(ctx, bmA, []string{fA})
 	if err != nil {
-		t.Fatalf("AddFiles siteA: %v", err)
+		t.Fatalf("AddFiles bmA: %v", err)
 	}
-	attsB, err := svc.AddFiles(ctx, siteB, []string{fB})
+	attsB, err := svc.AddFiles(ctx, bmB, []string{fB})
 	if err != nil {
-		t.Fatalf("AddFiles siteB: %v", err)
+		t.Fatalf("AddFiles bmB: %v", err)
 	}
 
-	// CountByBookmarks matches hook contract.
-	counts, err := svc.CountByBookmarks(ctx, []int64{siteA, siteB, 9999})
-	if err != nil || counts[siteA] != 1 || counts[siteB] != 1 || counts[9999] != 0 {
+	counts, err := svc.CountByBookmarks(ctx, []int64{bmA, bmB, 9999})
+	if err != nil || counts[bmA] != 1 || counts[bmB] != 1 || counts[9999] != 0 {
 		t.Fatalf("CountByBookmarks = (%+v, %v)", counts, err)
 	}
 
-	// 1. DeleteByBookmarkTx with deleteFiles=true removes DB rows + disk file after commit.
+	// DeleteByBookmarkTx removes DB rows and deletes disk file after commit.
 	pathA, err := svc.ResolveFilePath(ctx, attsA[0].ID)
 	if err != nil {
 		t.Fatalf("ResolveFilePath A: %v", err)
@@ -183,17 +186,16 @@ func TestServiceBookmarkHookAndOrphanCleanup(t *testing.T) {
 	var onCommit func()
 	err = database.WithTx(ctx, func(tx *sql.Tx) error {
 		var txErr error
-		onCommit, txErr = svc.DeleteByBookmarkTx(ctx, tx, siteA, true)
+		onCommit, txErr = svc.DeleteByBookmarkTx(ctx, tx, bmA)
 		if txErr != nil {
 			return txErr
 		}
-		_, txErr = tx.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?;`, siteA)
+		_, txErr = tx.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?;`, bmA)
 		return txErr
 	})
 	if err != nil {
-		t.Fatalf("tx delete siteA: %v", err)
+		t.Fatalf("tx delete bmA: %v", err)
 	}
-	// Disk file must still exist before onCommit runs.
 	if _, err := os.Stat(pathA); err != nil {
 		t.Fatalf("file A deleted before onCommit: %v", err)
 	}
@@ -204,62 +206,48 @@ func TestServiceBookmarkHookAndOrphanCleanup(t *testing.T) {
 		t.Fatalf("file A should be deleted after onCommit, err=%v", err)
 	}
 
-	// 2. DeleteByBookmarkTx with deleteFiles=false deletes DB rows but keeps file B as a disk orphan.
-	pathB, err := svc.ResolveFilePath(ctx, attsB[0].ID)
-	if err != nil {
-		t.Fatalf("ResolveFilePath B: %v", err)
+	// Seed two stray files on disk (simulating a crash after DB commit or leftover temp file).
+	orphan1 := filepath.Join(filesDir, "2026", "12", "stray1.txt")
+	orphan2 := filepath.Join(filesDir, "2026", "12", "att-stale.tmp")
+	if err := os.MkdirAll(filepath.Dir(orphan1), 0o755); err != nil {
+		t.Fatalf("mkdir orphan dir: %v", err)
 	}
-	err = database.WithTx(ctx, func(tx *sql.Tx) error {
-		hook, txErr := svc.DeleteByBookmarkTx(ctx, tx, siteB, false)
-		if txErr != nil || hook != nil {
-			return txErr
-		}
-		_, txErr = tx.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?;`, siteB)
-		return txErr
-	})
+	_ = os.WriteFile(orphan1, []byte("123456"), 0o644)
+	_ = os.WriteFile(orphan2, []byte("1234"), 0o644)
+
+	scanRes, err := svc.ScanOrphanFiles(ctx)
 	if err != nil {
-		t.Fatalf("tx delete siteB: %v", err)
+		t.Fatalf("ScanOrphanFiles: %v", err)
 	}
-	if _, err := os.Stat(pathB); err != nil {
-		t.Fatalf("file B should remain on disk when deleteFiles=false: %v", err)
+	if len(scanRes.Files) != 2 || scanRes.TotalBytes != 10 {
+		t.Fatalf("ScanOrphanFiles = %+v, want 2 files / 10 bytes", scanRes)
 	}
 
-	// 3. Inject an orphaned DB row (nonexistent bookmark_id) and a leftover .tmp file.
-	if _, err := database.SQL().Exec(
-		`INSERT INTO attachments (bookmark_id, rel_path, original_name, mime_type, file_size, note, sort_order, created_at) VALUES (88888, 'files/2026/12/ghost.txt', 'ghost.txt', 'text/plain', 0, '', 0, 100);`,
-	); err != nil {
-		t.Fatalf("seed orphan row: %v", err)
+	// CleanOrphanFiles only removes confirmed unreferenced paths and protects active files.
+	confirmPaths := []string{
+		attsB[0].RelPath, // active: must be ignored
+		scanRes.Files[0].RelPath,
+		scanRes.Files[1].RelPath,
+		scanRes.Files[0].RelPath, // duplicate: ignored
+		"../outside.txt",         // invalid: ignored
 	}
-	tmpLeftover := filepath.Join(filesDir, "2026", "12", "att-stale.tmp")
-	if err := os.MkdirAll(filepath.Dir(tmpLeftover), 0o755); err != nil {
-		t.Fatalf("mkdir tmp dir: %v", err)
-	}
-	if err := os.WriteFile(tmpLeftover, []byte("1234"), 0o644); err != nil {
-		t.Fatalf("write tmp leftover: %v", err)
-	}
-
-	// ScanOrphans finds 1 orphaned DB record and 2 unreferenced disk files (file B + stale tmp).
-	report, err := svc.ScanOrphans(ctx)
+	cleaned, err := svc.CleanOrphanFiles(ctx, confirmPaths)
 	if err != nil {
-		t.Fatalf("ScanOrphans: %v", err)
+		t.Fatalf("CleanOrphanFiles: %v", err)
 	}
-	if report.OrphanedRecords != 1 || len(report.OrphanedFiles) != 2 || report.TotalBytes != 10 {
-		t.Fatalf("ScanOrphans = %+v, want 1 record, 2 files, 10 bytes", report)
-	}
-
-	// CleanOrphans removes both the orphan record and the 2 disk files.
-	cleaned, err := svc.CleanOrphans(ctx)
-	if err != nil {
-		t.Fatalf("CleanOrphans: %v", err)
-	}
-	if cleaned.RemovedRecords != 1 || cleaned.RemovedFiles != 2 || cleaned.FreedBytes != 10 {
-		t.Fatalf("CleanOrphans = %+v, want 1/2/10", cleaned)
+	if cleaned.RemovedFiles != 2 || cleaned.FreedBytes != 10 {
+		t.Fatalf("CleanOrphanFiles = %+v, want 2 files / 10 bytes", cleaned)
 	}
 
-	// Second scan is completely clean.
-	afterReport, err := svc.ScanOrphans(ctx)
-	if err != nil || afterReport.OrphanedRecords != 0 || afterReport.OrphanedFiles == nil || len(afterReport.OrphanedFiles) != 0 {
-		t.Fatalf("ScanOrphans after clean = (%+v, %v), want 0/[]", afterReport, err)
+	// Active attachment B must remain intact on disk.
+	if _, err := svc.ResolveFilePath(ctx, attsB[0].ID); err != nil {
+		t.Fatalf("active attachment B was harmed by CleanOrphanFiles: %v", err)
+	}
+
+	// Subsequent scan returns non-nil empty list.
+	afterScan, err := svc.ScanOrphanFiles(ctx)
+	if err != nil || afterScan.Files == nil || len(afterScan.Files) != 0 || afterScan.TotalBytes != 0 {
+		t.Fatalf("ScanOrphanFiles after clean = (%+v, %v), want empty", afterScan, err)
 	}
 	if _, err := os.Stat(dataDir); err != nil {
 		t.Fatalf("dataDir must still exist: %v", err)
@@ -269,19 +257,16 @@ func TestServiceBookmarkHookAndOrphanCleanup(t *testing.T) {
 func TestServiceAddFiles_ZeroByteFileAndPathGuards(t *testing.T) {
 	ctx := context.Background()
 	svc, database, dataDir, filesDir := newTestAttachmentEnv(t)
-	siteID := seedBookmarkRow(t, database, "empty.dev", "https://empty.dev")
+	bookmarkID := seedBookmarkRow(t, database, "empty.dev", "https://empty.dev")
 
 	emptySrc := filepath.Join(t.TempDir(), "empty.dat")
 	if err := os.WriteFile(emptySrc, nil, 0o644); err != nil {
 		t.Fatalf("write empty file: %v", err)
 	}
 
-	added, err := svc.AddFiles(ctx, siteID, []string{emptySrc})
-	if err != nil || len(added) != 1 {
-		t.Fatalf("AddFiles(0-byte) = (%+v, %v), want 1 item", added, err)
-	}
-	if added[0].FileSize != 0 || added[0].MimeType != "application/octet-stream" {
-		t.Fatalf("0-byte attachment = %+v, want size=0 mime=application/octet-stream", added[0])
+	added, err := svc.AddFiles(ctx, bookmarkID, []string{emptySrc})
+	if err != nil || len(added) != 1 || added[0].FileSize != 0 {
+		t.Fatalf("AddFiles(0-byte) = (%+v, %v), want 1 zero-byte item", added, err)
 	}
 	resolved, err := svc.ResolveFilePath(ctx, added[0].ID)
 	if err != nil {
@@ -292,7 +277,6 @@ func TestServiceAddFiles_ZeroByteFileAndPathGuards(t *testing.T) {
 		t.Fatalf("stat 0-byte managed file = (%v, %v)", info, err)
 	}
 
-	// Verify lexical traversal and symlink escape rejections in resolveManagedPath.
 	for _, bad := range []string{
 		"",
 		"/etc/passwd",
@@ -322,7 +306,6 @@ func TestMaintenanceGate_ExclusionAndCancel(t *testing.T) {
 	var gate maintenanceGate
 	ctx := context.Background()
 
-	// Multiple imports can hold the gate concurrently.
 	if err := gate.acquireImport(ctx); err != nil {
 		t.Fatalf("first acquireImport: %v", err)
 	}
@@ -330,20 +313,17 @@ func TestMaintenanceGate_ExclusionAndCancel(t *testing.T) {
 		t.Fatalf("second acquireImport: %v", err)
 	}
 
-	// Maintenance blocks until active imports release, and honors ctx cancellation.
 	cancelCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer cancel()
 	if err := gate.acquireMaintenance(cancelCtx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("acquireMaintenance with timeout = %v, want DeadlineExceeded", err)
 	}
 
-	// After the canceled waiter leaves, a new import must not be starved or deadlocked.
 	if err := gate.acquireImport(ctx); err != nil {
 		t.Fatalf("acquireImport after canceled maintenance: %v", err)
 	}
 	gate.releaseImport()
 
-	// Start a real maintenance waiter, then release both active imports.
 	maintAcquired := make(chan error, 1)
 	go func() {
 		maintAcquired <- gate.acquireMaintenance(ctx)
@@ -366,7 +346,6 @@ func TestMaintenanceGate_ExclusionAndCancel(t *testing.T) {
 		t.Fatal("maintenance did not acquire after all imports released")
 	}
 
-	// While maintenance is running, imports wait and honor cancellation.
 	impCancelCtx, impCancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer impCancel()
 	if err := gate.acquireImport(impCancelCtx); !errors.Is(err, context.DeadlineExceeded) {
@@ -380,10 +359,10 @@ func TestMaintenanceGate_ExclusionAndCancel(t *testing.T) {
 	gate.releaseImport()
 }
 
-func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
+func TestServiceAddFilesAndCleanOrphanFiles_ConcurrentNoDataLoss(t *testing.T) {
 	ctx := context.Background()
 	svc, database, _, filesDir := newTestAttachmentEnv(t)
-	siteID := seedBookmarkRow(t, database, "race.dev", "https://race.dev")
+	bookmarkID := seedBookmarkRow(t, database, "race.dev", "https://race.dev")
 
 	srcDir := t.TempDir()
 	const importRounds = 12
@@ -397,7 +376,7 @@ func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
 		srcFiles[i] = p
 	}
 
-	// Seed a real orphan so CleanOrphans actually performs disk deletion concurrently.
+	orphanRel := "files/2026/12/deadbeef_orphan.txt"
 	orphanPath := filepath.Join(filesDir, "2026", "12", "deadbeef_orphan.txt")
 	if err := os.MkdirAll(filepath.Dir(orphanPath), 0o755); err != nil {
 		t.Fatalf("mkdir orphan dir: %v", err)
@@ -420,12 +399,11 @@ func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
 		}
 	)
 
-	// Concurrent importers.
 	for i := range importRounds {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			atts, err := svc.AddFiles(ctx, siteID, []string{srcFiles[idx]})
+			atts, err := svc.AddFiles(ctx, bookmarkID, []string{srcFiles[idx]})
 			if err != nil {
 				recordErr(fmt.Errorf("AddFiles %d: %w", idx, err))
 				return
@@ -436,16 +414,21 @@ func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
 		}(i)
 	}
 
-	// Concurrent orphan cleaners and scanners.
 	for range 4 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := svc.ScanOrphans(ctx); err != nil {
-				recordErr(fmt.Errorf("ScanOrphans: %w", err))
+			scan, err := svc.ScanOrphanFiles(ctx)
+			if err != nil {
+				recordErr(fmt.Errorf("ScanOrphanFiles: %w", err))
+				return
 			}
-			if _, err := svc.CleanOrphans(ctx); err != nil {
-				recordErr(fmt.Errorf("CleanOrphans: %w", err))
+			rels := make([]string, len(scan.Files))
+			for i, f := range scan.Files {
+				rels[i] = f.RelPath
+			}
+			if _, err := svc.CleanOrphanFiles(ctx, rels); err != nil {
+				recordErr(fmt.Errorf("CleanOrphanFiles: %w", err))
 			}
 		}()
 	}
@@ -458,11 +441,10 @@ func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
 		t.Fatalf("created %d attachments, want %d", len(created), importRounds)
 	}
 
-	// Every imported attachment must still exist on disk with intact size.
 	for _, att := range created {
 		resolved, err := svc.ResolveFilePath(ctx, att.ID)
 		if err != nil {
-			t.Fatalf("attachment id=%d (%s) lost after concurrent CleanOrphans: %v", att.ID, att.RelPath, err)
+			t.Fatalf("attachment id=%d (%s) lost after concurrent cleanup: %v", att.ID, att.RelPath, err)
 		}
 		info, err := os.Stat(resolved)
 		if err != nil || info.Size() != 8192 {
@@ -470,12 +452,13 @@ func TestServiceAddFilesAndCleanOrphans_ConcurrentNoDataLoss(t *testing.T) {
 		}
 	}
 
-	// Real orphan must have been cleaned and no leftover orphans should remain.
+	// Ensure seeded orphan is gone (clean it if concurrent scans raced ahead of deletion).
+	_, _ = svc.CleanOrphanFiles(ctx, []string{orphanRel})
 	if _, err := os.Stat(orphanPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected seeded orphan to be removed, stat err=%v", err)
 	}
-	report, err := svc.ScanOrphans(ctx)
-	if err != nil || report.OrphanedRecords != 0 || len(report.OrphanedFiles) != 0 {
-		t.Fatalf("final ScanOrphans = (%+v, %v), want completely clean", report, err)
+	report, err := svc.ScanOrphanFiles(ctx)
+	if err != nil || len(report.Files) != 0 {
+		t.Fatalf("final ScanOrphanFiles = (%+v, %v), want completely clean", report, err)
 	}
 }

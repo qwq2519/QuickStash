@@ -28,38 +28,34 @@ type Options struct {
 	// TODO(config): add an optional user-configurable MaxFileBytes limit once settings support it.
 }
 
-// Attachment represents a managed pure-file attachment mounted under a bookmark (site or page).
+// Attachment represents a managed pure-file attachment mounted under a bookmark.
 // RelPath is always slash-separated and relative to QuickStashData/ (e.g. "files/2026/12/abc_doc.pdf").
 type Attachment struct {
 	ID           int64  `json:"id"`
 	BookmarkID   int64  `json:"bookmarkId"`
 	RelPath      string `json:"relPath"`
 	OriginalName string `json:"originalName"`
-	MimeType     string `json:"mimeType"`
 	FileSize     int64  `json:"fileSize"`
-	Note         string `json:"note"`
+	Description  string `json:"description"`
 	SortOrder    int    `json:"sortOrder"`
-	CreatedAt    int64  `json:"createdAt"`
 }
 
 // OrphanFile describes a file under QuickStashData/files/ that is no longer referenced
-// by any valid bookmark attachment record.
+// by any attachment record in SQLite.
 type OrphanFile struct {
 	RelPath  string `json:"relPath"`
 	FileSize int64  `json:"fileSize"`
 	ModTime  int64  `json:"modTime"`
 }
 
-// OrphanReport previews orphaned attachment rows and unreferenced files before cleanup.
-type OrphanReport struct {
-	OrphanedRecords int          `json:"orphanedRecords"`
-	OrphanedFiles   []OrphanFile `json:"orphanedFiles"`
-	TotalBytes      int64        `json:"totalBytes"`
+// OrphanScanResult previews unreferenced managed files on disk before user-confirmed cleanup.
+type OrphanScanResult struct {
+	Files      []OrphanFile `json:"files"`
+	TotalBytes int64        `json:"totalBytes"`
 }
 
-// CleanOrphansResult summarizes what CleanOrphans removed from SQLite and QuickStashData/files/.
+// CleanOrphansResult summarizes how many unreferenced disk files were removed.
 type CleanOrphansResult struct {
-	RemovedRecords int   `json:"removedRecords"`
-	RemovedFiles   int   `json:"removedFiles"`
-	FreedBytes     int64 `json:"freedBytes"`
+	RemovedFiles int   `json:"removedFiles"`
+	FreedBytes   int64 `json:"freedBytes"`
 }

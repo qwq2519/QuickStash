@@ -7,7 +7,7 @@ import (
 	"quickstash/internal/db"
 )
 
-const attachmentSelectCols = `id, bookmark_id, rel_path, original_name, mime_type, file_size, note, sort_order, created_at`
+const attachmentSelectCols = `id, bookmark_id, rel_path, original_name, file_size, description, sort_order`
 
 type repo struct {
 	db *db.DB
@@ -98,16 +98,10 @@ func (r *repo) countByBookmarks(ctx context.Context, q db.DBTX, bookmarkIDs []in
 	return out, nil
 }
 
-// listActiveRelPaths returns rel_path values for attachments whose owning bookmark still exists.
-func (r *repo) listActiveRelPaths(ctx context.Context, q db.DBTX) (map[string]struct{}, error) {
-	paths, err := db.QueryAll(
-		ctx,
-		q,
-		`SELECT a.rel_path FROM attachments a INNER JOIN bookmarks b ON b.id = a.bookmark_id;`,
-		db.ScanScalar[string],
-	)
+func (r *repo) listReferencedRelPaths(ctx context.Context, q db.DBTX) (map[string]struct{}, error) {
+	paths, err := db.QueryAll(ctx, q, `SELECT rel_path FROM attachments;`, db.ScanScalar[string])
 	if err != nil {
-		return nil, fmt.Errorf("list active attachment paths: %w", err)
+		return nil, fmt.Errorf("list referenced attachment paths: %w", err)
 	}
 	out := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
@@ -116,35 +110,20 @@ func (r *repo) listActiveRelPaths(ctx context.Context, q db.DBTX) (map[string]st
 	return out, nil
 }
 
-func (r *repo) countOrphanedRecords(ctx context.Context, q db.DBTX) (int, error) {
-	count, _, err := db.QueryOne(
-		ctx,
-		q,
-		`SELECT COUNT(*) FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.id = a.bookmark_id);`,
-		db.ScanScalar[int],
-	)
-	if err != nil {
-		return 0, fmt.Errorf("count orphaned attachment records: %w", err)
-	}
-	return count, nil
-}
-
 // --- Writes ---
 
 func (r *repo) create(ctx context.Context, exec db.DBTX, att Attachment) (Attachment, error) {
 	const stmt = `
-		INSERT INTO attachments (bookmark_id, rel_path, original_name, mime_type, file_size, note, sort_order, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?);`
+		INSERT INTO attachments (bookmark_id, rel_path, original_name, file_size, description, sort_order)
+		VALUES (?, ?, ?, ?, ?, ?);`
 
 	res, err := exec.ExecContext(ctx, stmt,
 		att.BookmarkID,
 		att.RelPath,
 		att.OriginalName,
-		att.MimeType,
 		att.FileSize,
-		att.Note,
+		att.Description,
 		att.SortOrder,
-		att.CreatedAt,
 	)
 	if err != nil {
 		return Attachment{}, fmt.Errorf("insert attachment %q: %w", att.OriginalName, err)
@@ -157,19 +136,19 @@ func (r *repo) create(ctx context.Context, exec db.DBTX, att Attachment) (Attach
 	return att, nil
 }
 
-func (r *repo) updateNote(ctx context.Context, exec db.DBTX, id int64, note string) (Attachment, error) {
-	res, err := exec.ExecContext(ctx, `UPDATE attachments SET note = ? WHERE id = ?;`, note, id)
+func (r *repo) updateDescription(ctx context.Context, exec db.DBTX, id int64, description string) error {
+	res, err := exec.ExecContext(ctx, `UPDATE attachments SET description = ? WHERE id = ?;`, description, id)
 	if err != nil {
-		return Attachment{}, fmt.Errorf("update attachment note id=%d: %w", id, err)
+		return fmt.Errorf("update attachment description id=%d: %w", id, err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return Attachment{}, fmt.Errorf("check updated attachment rows id=%d: %w", id, err)
+		return fmt.Errorf("check updated attachment rows id=%d: %w", id, err)
 	}
 	if affected == 0 {
-		return Attachment{}, fmt.Errorf("%w: id=%d", ErrNotFound, id)
+		return fmt.Errorf("%w: id=%d", ErrNotFound, id)
 	}
-	return r.getByID(ctx, exec, id)
+	return nil
 }
 
 func (r *repo) deleteByID(ctx context.Context, exec db.DBTX, id int64) error {
@@ -194,18 +173,6 @@ func (r *repo) deleteByBookmark(ctx context.Context, exec db.DBTX, bookmarkID in
 	return nil
 }
 
-func (r *repo) deleteOrphanedRecords(ctx context.Context, exec db.DBTX) (int, error) {
-	res, err := exec.ExecContext(ctx, `DELETE FROM attachments WHERE NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.id = attachments.bookmark_id);`)
-	if err != nil {
-		return 0, fmt.Errorf("delete orphaned attachment records: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("count deleted orphaned attachment records: %w", err)
-	}
-	return int(affected), nil
-}
-
 // --- Scanners ---
 
 func scanAttachment(s db.RowScanner) (Attachment, error) {
@@ -215,11 +182,9 @@ func scanAttachment(s db.RowScanner) (Attachment, error) {
 		&att.BookmarkID,
 		&att.RelPath,
 		&att.OriginalName,
-		&att.MimeType,
 		&att.FileSize,
-		&att.Note,
+		&att.Description,
 		&att.SortOrder,
-		&att.CreatedAt,
 	)
 	return att, err
 }

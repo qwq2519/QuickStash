@@ -15,7 +15,6 @@ import (
 )
 
 // Service manages pure-file attachments mounted under bookmarks inside QuickStashData/files/.
-// It implicitly satisfies bookmark.AttachmentHook without importing internal/bookmark.
 type Service struct {
 	db       *db.DB
 	repo     *repo
@@ -78,7 +77,7 @@ func (s *Service) AddFiles(ctx context.Context, bookmarkID int64, localPaths []s
 	}
 
 	// Hold a shared import slot across disk copy + DB commit so concurrent
-	// ScanOrphans/CleanOrphans never treat in-flight files as disk orphans.
+	// ScanOrphanFiles/CleanOrphanFiles never treat in-flight files as disk orphans.
 	if err := s.gate.acquireImport(ctx); err != nil {
 		return nil, err
 	}
@@ -106,7 +105,6 @@ func (s *Service) AddFiles(ctx context.Context, bookmarkID int64, localPaths []s
 	}
 
 	created := make([]Attachment, 0, len(copied))
-	createdAt := nowTime.Unix()
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		sortOrder, txErr := s.repo.nextSortOrder(ctx, tx, bookmarkID)
 		if txErr != nil {
@@ -117,10 +115,8 @@ func (s *Service) AddFiles(ctx context.Context, bookmarkID int64, localPaths []s
 				BookmarkID:   bookmarkID,
 				RelPath:      cf.relPath,
 				OriginalName: cf.originalName,
-				MimeType:     cf.mimeType,
 				FileSize:     cf.fileSize,
 				SortOrder:    sortOrder + i,
-				CreatedAt:    createdAt,
 			})
 			if txErr != nil {
 				return txErr
@@ -136,17 +132,29 @@ func (s *Service) AddFiles(ctx context.Context, bookmarkID int64, localPaths []s
 	return created, nil
 }
 
-// UpdateNote edits an attachment's user note.
-func (s *Service) UpdateNote(ctx context.Context, id int64, note string) (Attachment, error) {
+// UpdateDescription edits an attachment's description, skipping disk writes when unchanged.
+func (s *Service) UpdateDescription(ctx context.Context, id int64, description string) (Attachment, error) {
 	if err := validatePositiveID(id); err != nil {
 		return Attachment{}, err
 	}
-	return s.repo.updateNote(ctx, s.db.SQL(), id, strings.TrimSpace(note))
+	trimmed := strings.TrimSpace(description)
+	existing, err := s.repo.getByID(ctx, s.db.SQL(), id)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if existing.Description == trimmed {
+		return existing, nil
+	}
+	if err := s.repo.updateDescription(ctx, s.db.SQL(), id, trimmed); err != nil {
+		return Attachment{}, err
+	}
+	existing.Description = trimmed
+	return existing, nil
 }
 
-// Delete removes a single attachment record and optionally deletes its managed file on disk.
-// Physical file deletion runs only after SQLite commits so a rollback never loses data.
-func (s *Service) Delete(ctx context.Context, id int64, deleteFile bool) error {
+// Delete removes a single attachment record and synchronously deletes its managed disk copy
+// after SQLite commits so a rollback never loses data.
+func (s *Service) Delete(ctx context.Context, id int64) error {
 	if err := validatePositiveID(id); err != nil {
 		return err
 	}
@@ -164,7 +172,7 @@ func (s *Service) Delete(ctx context.Context, id int64, deleteFile bool) error {
 		return err
 	}
 
-	if deleteFile && relPath != "" {
+	if relPath != "" {
 		removeManagedFile(s.dataDir, s.filesDir, relPath)
 	}
 	return nil
@@ -197,91 +205,74 @@ func (s *Service) ResolveFilePath(ctx context.Context, id int64) (string, error)
 	return absPath, nil
 }
 
-// --- Orphan Scan & Cleanup ---
+// --- Minimal Disk Consistency Scan & Confirmed Cleanup ---
 
-// ScanOrphans performs a read-only audit of orphaned attachment DB rows and unreferenced
-// files under QuickStashData/files/.
-func (s *Service) ScanOrphans(ctx context.Context) (OrphanReport, error) {
+// ScanOrphanFiles performs a read-only audit of files under QuickStashData/files/
+// that are no longer referenced by any attachment record in SQLite.
+func (s *Service) ScanOrphanFiles(ctx context.Context) (OrphanScanResult, error) {
 	if err := s.gate.acquireMaintenance(ctx); err != nil {
-		return OrphanReport{}, err
+		return OrphanScanResult{}, err
 	}
 	defer s.gate.releaseMaintenance()
 
-	orphanedRecords, err := s.repo.countOrphanedRecords(ctx, s.db.SQL())
+	referenced, err := s.repo.listReferencedRelPaths(ctx, s.db.SQL())
 	if err != nil {
-		return OrphanReport{}, err
+		return OrphanScanResult{}, err
 	}
-	activePaths, err := s.repo.listActiveRelPaths(ctx, s.db.SQL())
+	orphanFiles, totalBytes, err := scanDiskOrphans(ctx, s.dataDir, s.filesDir, referenced)
 	if err != nil {
-		return OrphanReport{}, err
+		return OrphanScanResult{}, err
 	}
-	orphanedFiles, totalBytes, err := scanDiskOrphans(ctx, s.dataDir, s.filesDir, activePaths)
-	if err != nil {
-		return OrphanReport{}, err
-	}
-	return OrphanReport{
-		OrphanedRecords: orphanedRecords,
-		OrphanedFiles:   orphanedFiles,
-		TotalBytes:      totalBytes,
+	return OrphanScanResult{
+		Files:      orphanFiles,
+		TotalBytes: totalBytes,
 	}, nil
 }
 
-// CleanOrphans deletes orphaned attachment rows and unreferenced files under QuickStashData/files/.
-// TODO(async-task): offload large orphan cleanup to internal/task with progress updates if needed.
-func (s *Service) CleanOrphans(ctx context.Context) (CleanOrphansResult, error) {
+// CleanOrphanFiles removes the user-confirmed relPaths under QuickStashData/files/ after
+// re-verifying against SQLite that none of them are referenced by an active attachment.
+func (s *Service) CleanOrphanFiles(ctx context.Context, relPaths []string) (CleanOrphansResult, error) {
+	if len(relPaths) == 0 {
+		return CleanOrphansResult{}, nil
+	}
 	if err := s.gate.acquireMaintenance(ctx); err != nil {
 		return CleanOrphansResult{}, err
 	}
 	defer s.gate.releaseMaintenance()
 
-	var (
-		removedRecords int
-		activePaths    map[string]struct{}
-	)
-	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		removedRecords, txErr = s.repo.deleteOrphanedRecords(ctx, tx)
-		if txErr != nil {
-			return txErr
-		}
-		activePaths, txErr = s.repo.listActiveRelPaths(ctx, tx)
-		return txErr
-	})
+	referenced, err := s.repo.listReferencedRelPaths(ctx, s.db.SQL())
 	if err != nil {
 		return CleanOrphansResult{}, err
 	}
 
-	orphanedFiles, _, err := scanDiskOrphans(ctx, s.dataDir, s.filesDir, activePaths)
-	if err != nil {
-		return CleanOrphansResult{RemovedRecords: removedRecords}, err
-	}
-
-	var (
-		removedFiles int
-		freedBytes   int64
-	)
-	for _, f := range orphanedFiles {
+	seen := make(map[string]struct{}, len(relPaths))
+	var res CleanOrphansResult
+	for _, raw := range relPaths {
 		if err := ctx.Err(); err != nil {
-			return CleanOrphansResult{
-				RemovedRecords: removedRecords,
-				RemovedFiles:   removedFiles,
-				FreedBytes:     freedBytes,
-			}, err
+			return res, err
 		}
-		if ok, size := removeManagedFile(s.dataDir, s.filesDir, f.RelPath); ok {
-			removedFiles++
-			freedBytes += size
+		rel := strings.TrimSpace(raw)
+		if rel == "" {
+			continue
+		}
+		if _, dup := seen[rel]; dup {
+			continue
+		}
+		seen[rel] = struct{}{}
+
+		// Never delete a file that is referenced in SQLite, even if the caller passed a stale list.
+		if _, active := referenced[rel]; active {
+			continue
+		}
+		if ok, size := removeManagedFile(s.dataDir, s.filesDir, rel); ok {
+			res.RemovedFiles++
+			res.FreedBytes += size
 		}
 	}
-
-	return CleanOrphansResult{
-		RemovedRecords: removedRecords,
-		RemovedFiles:   removedFiles,
-		FreedBytes:     freedBytes,
-	}, nil
+	return res, nil
 }
 
-// --- bookmark.AttachmentHook Implementation ---
+// --- Bookmark-Domain Collaboration ---
 
 // CountByBookmarks returns attachment counts keyed by bookmark ID in flat chunked SQL queries.
 func (s *Service) CountByBookmarks(ctx context.Context, bookmarkIDs []int64) (map[int64]int, error) {
@@ -292,21 +283,17 @@ func (s *Service) CountByBookmarks(ctx context.Context, bookmarkIDs []int64) (ma
 }
 
 // DeleteByBookmarkTx removes all attachment records owned by bookmarkID inside the caller's tx
-// and returns an onCommit hook that deletes their managed disk files when deleteFiles is true.
+// and returns an onCommit hook that deletes their managed disk copies.
 // Caller must invoke onCommit only after tx commits.
-func (s *Service) DeleteByBookmarkTx(ctx context.Context, tx *sql.Tx, bookmarkID int64, deleteFiles bool) (func(), error) {
-	var relPaths []string
-	if deleteFiles {
-		var err error
-		relPaths, err = s.repo.listRelPathsByBookmark(ctx, tx, bookmarkID)
-		if err != nil {
-			return nil, err
-		}
+func (s *Service) DeleteByBookmarkTx(ctx context.Context, tx *sql.Tx, bookmarkID int64) (func(), error) {
+	relPaths, err := s.repo.listRelPathsByBookmark(ctx, tx, bookmarkID)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.repo.deleteByBookmark(ctx, tx, bookmarkID); err != nil {
 		return nil, err
 	}
-	if !deleteFiles || len(relPaths) == 0 {
+	if len(relPaths) == 0 {
 		return nil, nil
 	}
 	return func() {

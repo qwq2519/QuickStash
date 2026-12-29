@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +25,6 @@ type copiedFile struct {
 	relPath      string
 	absPath      string
 	originalName string
-	mimeType     string
 	fileSize     int64
 }
 
@@ -74,7 +71,7 @@ func copyFileToManaged(ctx context.Context, srcPath, dataDir, filesDir string, n
 	}
 	dstPath := filepath.Join(targetDir, storedName)
 
-	written, sniffBuf, err := writeTempAndRename(ctx, src, targetDir, dstPath)
+	written, err := writeTempAndRename(ctx, src, targetDir, dstPath)
 	if err != nil {
 		return copiedFile{}, err
 	}
@@ -89,17 +86,16 @@ func copyFileToManaged(ctx context.Context, srcPath, dataDir, filesDir string, n
 		relPath:      filepath.ToSlash(relNative),
 		absPath:      dstPath,
 		originalName: originalName,
-		mimeType:     detectAttachmentMIME(originalName, sniffBuf),
 		fileSize:     written,
 	}, nil
 }
 
 // writeTempAndRename streams r into a temp file inside targetDir, syncs and closes the handle,
-// and atomically renames it to dstPath. Returns bytes written and the leading 512 bytes for MIME sniffing.
-func writeTempAndRename(ctx context.Context, r io.Reader, targetDir, dstPath string) (int64, []byte, error) {
+// and atomically renames it to dstPath.
+func writeTempAndRename(ctx context.Context, r io.Reader, targetDir, dstPath string) (int64, error) {
 	tmp, err := os.CreateTemp(targetDir, "att-*.tmp")
 	if err != nil {
-		return 0, nil, fmt.Errorf("create temp attachment file: %w", err)
+		return 0, fmt.Errorf("create temp attachment file: %w", err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -109,51 +105,27 @@ func writeTempAndRename(ctx context.Context, r io.Reader, targetDir, dstPath str
 		}
 	}()
 
-	cr := contextReader{ctx: ctx, r: r}
-	var sniff [512]byte
-	sniffN, readErr := io.ReadFull(cr, sniff[:])
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+	written, err := io.Copy(tmp, contextReader{ctx: ctx, r: r})
+	if err != nil {
 		_ = tmp.Close()
-		if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
-			return 0, nil, readErr
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
 		}
-		return 0, nil, fmt.Errorf("read source attachment header: %w", readErr)
-	}
-
-	var written int64
-	if sniffN > 0 {
-		n, err := tmp.Write(sniff[:sniffN])
-		written += int64(n)
-		if err != nil {
-			_ = tmp.Close()
-			return 0, nil, fmt.Errorf("write attachment header: %w", err)
-		}
-	}
-
-	if readErr == nil {
-		restN, err := io.Copy(tmp, cr)
-		written += restN
-		if err != nil {
-			_ = tmp.Close()
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return 0, nil, err
-			}
-			return 0, nil, fmt.Errorf("copy attachment bytes: %w", err)
-		}
+		return 0, fmt.Errorf("copy attachment bytes: %w", err)
 	}
 
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return 0, nil, fmt.Errorf("sync temp attachment file: %w", err)
+		return 0, fmt.Errorf("sync temp attachment file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return 0, nil, fmt.Errorf("close temp attachment file: %w", err)
+		return 0, fmt.Errorf("close temp attachment file: %w", err)
 	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
-		return 0, nil, fmt.Errorf("commit attachment file: %w", err)
+		return 0, fmt.Errorf("commit attachment file: %w", err)
 	}
 	cleanup = false
-	return written, sniff[:sniffN], nil
+	return written, nil
 }
 
 type contextReader struct {
@@ -343,26 +315,6 @@ func truncateRunes(s string, maxRunes int) string {
 		count++
 	}
 	return s
-}
-
-func detectAttachmentMIME(originalName string, head []byte) string {
-	if ext := strings.ToLower(filepath.Ext(originalName)); ext != "" {
-		if byExt := mime.TypeByExtension(ext); byExt != "" {
-			// Strip optional charset suffix to store concise canonical MIME types.
-			if base, _, ok := strings.Cut(byExt, ";"); ok {
-				return strings.TrimSpace(base)
-			}
-			return strings.TrimSpace(byExt)
-		}
-	}
-	if len(head) == 0 {
-		return "application/octet-stream"
-	}
-	detected := http.DetectContentType(head)
-	if base, _, ok := strings.Cut(detected, ";"); ok {
-		return strings.TrimSpace(base)
-	}
-	return strings.TrimSpace(detected)
 }
 
 func pruneEmptyParents(dir, stopAt string) {
