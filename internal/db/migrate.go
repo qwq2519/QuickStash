@@ -23,8 +23,7 @@ var migrations = []migration{
 		files: []string{
 			"sql/01_bookmarks.sql",
 			"sql/02_attachments.sql",
-			"sql/03_tags.sql",
-			"sql/04_fts.sql",
+			"sql/03_bookmark_tags.sql",
 		},
 	},
 }

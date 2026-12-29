@@ -57,8 +57,8 @@ func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
 
 	// Insert a row and reopen to ensure migrations are idempotent and data persists across WAL checkpoint.
 	_, err = d.SQL().ExecContext(ctx,
-		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
-		"example.com", "https://example.com", "Example Site", 100, 100,
+		`INSERT INTO bookmarks (url, domain, title, created_at) VALUES (?, ?, ?, ?);`,
+		"https://example.com", "example.com", "Example", 100,
 	)
 	if err != nil {
 		t.Fatalf("insert bookmark: %v", err)
@@ -82,108 +82,49 @@ func TestOpen_FileBackedPragmasAndIdempotency(t *testing.T) {
 	}
 }
 
-func TestSchema_StrictModeAndPartialUniqueIndex(t *testing.T) {
+func TestSchema_StrictModeAndConstraints(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
 
-	// Passing a string into an INTEGER column must fail under STRICT.
+	// Passing text into an INTEGER column must fail under STRICT.
 	_, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
-		"strict.test", "https://strict.test", "Strict", "not-an-integer", 100,
+		`INSERT INTO bookmarks (url, domain, title, created_at) VALUES (?, ?, ?, ?);`,
+		"https://strict.test", "strict.test", "Strict", "not-an-integer",
 	)
 	if err == nil {
 		t.Fatal("expected STRICT mode error when inserting text into INTEGER column, got nil")
 	}
 
-	// Partial unique index enforces case-insensitive uniqueness only for site roots (parent_id IS NULL).
-	res, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
-		"github.com", "https://github.com", "GitHub", 100, 100,
-	)
-	if err != nil {
-		t.Fatalf("insert site root: %v", err)
-	}
-	siteID, _ := res.LastInsertId()
-
-	if _, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)`,
-		"GITHUB.COM", "https://github.com", "Duplicate Site", 101, 101,
-	); !IsUniqueErr(err) {
-		t.Fatalf("duplicate site root err = %v, want unique constraint error", err)
-	}
-
-	// Child pages sharing the same domain must be permitted.
+	// Multiple bookmarks sharing the same domain are allowed in the flat bookmarks table.
 	for i := range 2 {
 		if _, err := d.SQL().ExecContext(ctx,
-			`INSERT INTO bookmarks (parent_id, domain, url, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			siteID, "github.com", "https://github.com/repo", "Repo", 102+i, 102+i,
+			`INSERT INTO bookmarks (url, domain, title, created_at) VALUES (?, ?, ?, ?);`,
+			"https://github.com/repo", "github.com", "Repo", 100+i,
 		); err != nil {
-			t.Fatalf("insert child page %d: %v", i, err)
+			t.Fatalf("insert bookmark %d: %v", i, err)
 		}
 	}
-}
 
-func TestSchema_FTSTriggersAutoSync(t *testing.T) {
-	ctx := context.Background()
-	d := openTestDB(t)
-
-	// 1. Insert site root & child page and verify trigram FTS5 matches Chinese and English text.
-	res, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO bookmarks (parent_id, domain, url, title, description, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?, ?)`,
-		"memes.example.com", "https://memes.example.com", "猫咪表情包收集站", "QuickStash demo site", 100, 100,
-	)
-	if err != nil {
-		t.Fatalf("insert site root: %v", err)
-	}
-	siteID, _ := res.LastInsertId()
-
-	res, err = d.SQL().ExecContext(ctx,
-		`INSERT INTO bookmarks (parent_id, domain, url, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		siteID, "memes.example.com", "https://memes.example.com/cat/1", "橘猫摊手合集", "可爱搞笑动图", 100, 100,
-	)
-	if err != nil {
-		t.Fatalf("insert child page: %v", err)
-	}
-	pageID, _ := res.LastInsertId()
-
-	assertFTSMatchCount(t, d, "bookmarks_fts", "表情包", 1)
-	assertFTSMatchCount(t, d, "bookmarks_fts", "QuickStash", 1)
-	assertFTSMatchCount(t, d, "bookmarks_fts", "橘猫摊手", 1)
-	assertFTSMatchCount(t, d, "bookmarks_fts", "memes.example.com", 2)
-
-	// 2. Update title/description and verify trigger removes old tokens and indexes new tokens.
+	// domain_icons enforces case-insensitive primary key uniqueness on domain.
 	if _, err := d.SQL().ExecContext(ctx,
-		`UPDATE bookmarks SET title = ?, updated_at = ? WHERE id = ?`,
-		"工具导航站点", 200, siteID,
+		`INSERT INTO domain_icons (domain, icon_key) VALUES (?, ?);`,
+		"github.com", "abc.png",
 	); err != nil {
-		t.Fatalf("update site root: %v", err)
+		t.Fatalf("insert domain_icon: %v", err)
 	}
-	assertFTSMatchCount(t, d, "bookmarks_fts", "表情包", 0)
-	assertFTSMatchCount(t, d, "bookmarks_fts", "工具导航", 1)
-
 	if _, err := d.SQL().ExecContext(ctx,
-		`UPDATE bookmarks SET description = ?, updated_at = ? WHERE id = ?`,
-		"精选壁纸收藏", 200, pageID,
-	); err != nil {
-		t.Fatalf("update child page: %v", err)
+		`INSERT INTO domain_icons (domain, icon_key) VALUES (?, ?);`,
+		"GITHUB.COM", "def.png",
+	); err == nil {
+		t.Fatal("expected primary key constraint error for case-insensitive duplicate domain_icons")
 	}
-	assertFTSMatchCount(t, d, "bookmarks_fts", "可爱搞笑", 0)
-	assertFTSMatchCount(t, d, "bookmarks_fts", "精选壁纸", 1)
 
-	// 3. Delete rows and verify triggers purge FTS entries.
-	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, pageID); err != nil {
-		t.Fatalf("delete child page: %v", err)
+	// bookmark_tags enforces unique tag names.
+	if _, err := d.SQL().ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "go"); err != nil {
+		t.Fatalf("insert tag: %v", err)
 	}
-	assertFTSMatchCount(t, d, "bookmarks_fts", "精选壁纸", 0)
-
-	if _, err := d.SQL().ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, siteID); err != nil {
-		t.Fatalf("delete site root: %v", err)
-	}
-	assertFTSMatchCount(t, d, "bookmarks_fts", "工具导航", 0)
-
-	// 4. Verify manual FTS rebuild helper succeeds.
-	if err := d.RebuildFTS(ctx); err != nil {
-		t.Fatalf("RebuildFTS: %v", err)
+	if _, err := d.SQL().ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "go"); !IsUniqueErr(err) {
+		t.Fatalf("duplicate bookmark_tag err = %v, want unique error", err)
 	}
 }
 
@@ -193,10 +134,7 @@ func TestWithTx_RollbackOnError(t *testing.T) {
 
 	sentinel := errors.New("abort transaction")
 	err := d.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
-			"rollback-tag", 100,
-		); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "rollback-tag"); err != nil {
 			return err
 		}
 		return sentinel
@@ -206,11 +144,11 @@ func TestWithTx_RollbackOnError(t *testing.T) {
 	}
 
 	var count int
-	if err := d.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM tags;`).Scan(&count); err != nil {
-		t.Fatalf("count tags: %v", err)
+	if err := d.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM bookmark_tags;`).Scan(&count); err != nil {
+		t.Fatalf("count bookmark_tags: %v", err)
 	}
 	if count != 0 {
-		t.Fatalf("tags count = %d, want 0 after rollback", count)
+		t.Fatalf("bookmark_tags count = %d, want 0 after rollback", count)
 	}
 }
 
@@ -234,37 +172,6 @@ func TestMigrate_RejectsNewerSchemaVersion(t *testing.T) {
 	}
 }
 
-func TestSchema_TagsCaseSensitiveUnique(t *testing.T) {
-	ctx := context.Background()
-	d := openTestDB(t)
-
-	// Different casing must coexist as separate tags.
-	for _, name := range []string{"goland", "Goland"} {
-		if _, err := d.SQL().ExecContext(ctx,
-			`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
-			name, 100,
-		); err != nil {
-			t.Fatalf("insert tag %q: %v", name, err)
-		}
-	}
-
-	// Exact duplicate must still be rejected by UNIQUE constraint.
-	if _, err := d.SQL().ExecContext(ctx,
-		`INSERT INTO tags (name, created_at) VALUES (?, ?)`,
-		"goland", 200,
-	); err == nil {
-		t.Fatal("expected UNIQUE constraint error for exact duplicate tag name, got nil")
-	}
-
-	var count int
-	if err := d.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM tags;`).Scan(&count); err != nil {
-		t.Fatalf("count tags: %v", err)
-	}
-	if count != 2 {
-		t.Fatalf("tags count = %d, want 2", count)
-	}
-}
-
 func TestQueryHelpersAndPlaceholders(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
@@ -276,7 +183,7 @@ func TestQueryHelpersAndPlaceholders(t *testing.T) {
 	}
 
 	// Empty QueryAll must return a non-nil empty slice for safe JSON serialization.
-	empty, err := QueryAll(ctx, d.SQL(), `SELECT name FROM tags ORDER BY name ASC;`, scanName)
+	empty, err := QueryAll(ctx, d.SQL(), `SELECT name FROM bookmark_tags ORDER BY name ASC;`, scanName)
 	if err != nil {
 		t.Fatalf("QueryAll empty: %v", err)
 	}
@@ -285,14 +192,14 @@ func TestQueryHelpersAndPlaceholders(t *testing.T) {
 	}
 
 	// QueryOne translates sql.ErrNoRows into (zero, false, nil).
-	gotName, found, err := QueryOne(ctx, d.SQL(), `SELECT name FROM tags WHERE id = ?;`, scanName, 999)
+	gotName, found, err := QueryOne(ctx, d.SQL(), `SELECT name FROM bookmark_tags WHERE id = ?;`, scanName, 999)
 	if err != nil || found || gotName != "" {
 		t.Fatalf("QueryOne missing = (%q, %v, %v), want (\"\", false, nil)", gotName, found, err)
 	}
 
 	// WithTxResult returns the committed value and rolls back on error.
 	insertedID, err := WithTxResult(ctx, d, func(tx *sql.Tx) (int64, error) {
-		res, err := tx.ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "alpha", 100)
+		res, err := tx.ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "alpha")
 		if err != nil {
 			return 0, err
 		}
@@ -304,7 +211,7 @@ func TestQueryHelpersAndPlaceholders(t *testing.T) {
 
 	sentinel := errors.New("abort tx result")
 	abortedVal, err := WithTxResult(ctx, d, func(tx *sql.Tx) (int64, error) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "rolled_back", 100); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "rolled_back"); err != nil {
 			return 0, err
 		}
 		return 42, sentinel
@@ -313,18 +220,18 @@ func TestQueryHelpersAndPlaceholders(t *testing.T) {
 		t.Fatalf("WithTxResult rollback = (%d, %v), want (0, %v)", abortedVal, err, sentinel)
 	}
 
-	gotName, found, err = QueryOne(ctx, d.SQL(), `SELECT name FROM tags WHERE id = ?;`, scanName, insertedID)
+	gotName, found, err = QueryOne(ctx, d.SQL(), `SELECT name FROM bookmark_tags WHERE id = ?;`, scanName, insertedID)
 	if err != nil || !found || gotName != "alpha" {
 		t.Fatalf("QueryOne found = (%q, %v, %v), want (\"alpha\", true, nil)", gotName, found, err)
 	}
 
-	all, err := QueryAll(ctx, d.SQL(), `SELECT name FROM tags ORDER BY name ASC;`, scanName)
+	all, err := QueryAll(ctx, d.SQL(), `SELECT name FROM bookmark_tags ORDER BY name ASC;`, scanName)
 	if err != nil || !slices.Equal(all, []string{"alpha"}) {
 		t.Fatalf("QueryAll = (%v, %v), want [alpha]", all, err)
 	}
 
 	// IsUniqueErr detects SQLite UNIQUE constraint violations without false positives.
-	_, dupErr := d.SQL().ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "alpha", 200)
+	_, dupErr := d.SQL().ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "alpha")
 	if !IsUniqueErr(dupErr) {
 		t.Fatalf("IsUniqueErr(%v) = false, want true", dupErr)
 	}
@@ -341,11 +248,11 @@ func TestQueryHelpersAndPlaceholders(t *testing.T) {
 	}
 
 	// ScanScalar, ScanIDCount, and ToAnyArgs work across typed queries.
-	count, found, err := QueryOne(ctx, d.SQL(), `SELECT COUNT(*) FROM tags WHERE name IN (?);`, ScanScalar[int], ToAnyArgs([]string{"alpha"})...)
+	count, found, err := QueryOne(ctx, d.SQL(), `SELECT COUNT(*) FROM bookmark_tags WHERE name IN (?);`, ScanScalar[int], ToAnyArgs([]string{"alpha"})...)
 	if err != nil || !found || count != 1 {
 		t.Fatalf("ScanScalar[int] = (%d, %v, %v), want (1, true, nil)", count, found, err)
 	}
-	idCounts, err := QueryAll(ctx, d.SQL(), `SELECT id, COUNT(*) FROM tags GROUP BY id;`, ScanIDCount)
+	idCounts, err := QueryAll(ctx, d.SQL(), `SELECT id, COUNT(*) FROM bookmark_tags GROUP BY id;`, ScanIDCount)
 	if err != nil || len(idCounts) != 1 || idCounts[0].ID != insertedID || idCounts[0].Count != 1 {
 		t.Fatalf("ScanIDCount = (%+v, %v), want [{ID:%d Count:1}]", idCounts, err, insertedID)
 	}
@@ -382,27 +289,15 @@ func TestWithTx_RollbackOnPanic(t *testing.T) {
 			}
 		}()
 		_ = d.WithTx(ctx, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO tags (name, created_at) VALUES (?, ?);`, "panic-tag", 100); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO bookmark_tags (name) VALUES (?);`, "panic-tag"); err != nil {
 				return err
 			}
 			panic("boom")
 		})
 	}()
 
-	count, _, err := QueryOne(ctx, d.SQL(), `SELECT COUNT(*) FROM tags;`, ScanScalar[int])
+	count, _, err := QueryOne(ctx, d.SQL(), `SELECT COUNT(*) FROM bookmark_tags;`, ScanScalar[int])
 	if err != nil || count != 0 {
-		t.Fatalf("tags count after panic rollback = (%d, %v), want (0, nil)", count, err)
-	}
-}
-
-func assertFTSMatchCount(t *testing.T, d *DB, ftsTable, query string, want int) {
-	t.Helper()
-	var got int
-	stmt := "SELECT COUNT(*) FROM " + ftsTable + " WHERE " + ftsTable + " MATCH ?;"
-	if err := d.SQL().QueryRowContext(context.Background(), stmt, `"`+query+`"`).Scan(&got); err != nil {
-		t.Fatalf("query %s for %q: %v", ftsTable, query, err)
-	}
-	if got != want {
-		t.Fatalf("%s MATCH %q count = %d, want %d", ftsTable, query, got, want)
+		t.Fatalf("bookmark_tags count after panic rollback = (%d, %v), want (0, nil)", count, err)
 	}
 }

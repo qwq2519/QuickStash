@@ -143,22 +143,6 @@ func (d *DB) SchemaVersion(ctx context.Context) (int, error) {
 	return version, nil
 }
 
-// RebuildFTS rebuilds all FTS5 virtual indexes from their external content tables.
-// Useful as a maintenance fallback if an index ever needs manual repair.
-func (d *DB) RebuildFTS(ctx context.Context) error {
-	return d.WithTx(ctx, func(tx *sql.Tx) error {
-		stmts := []string{
-			"INSERT INTO bookmarks_fts(bookmarks_fts) VALUES('rebuild');",
-		}
-		for _, stmt := range stmts {
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				return fmt.Errorf("rebuild fts (%s): %w", stmt, err)
-			}
-		}
-		return nil
-	})
-}
-
 // Close flushes WAL pages back into the main database file (for portable copying)
 // and closes the underlying SQLite connection. Safe to call multiple times.
 func (d *DB) Close() error {
