@@ -1,7 +1,7 @@
 ---
 status: active
-updated: 2026-12-21
-summary: QuickStash 便携目录结构、SQLite 运行配置、按业务拆分的表结构、Go 内存标签运算与轻指纹重建方案
+updated: 2026-12-29
+summary: QuickStash 便携目录结构、SQLite 运行配置、按业务域隔离的极简表结构、直白 SQL 检索与轻指纹重建方案
 ---
 
 # 存储与数据库架构
@@ -46,60 +46,77 @@ QuickStashData/               # 可整体拷贝迁移的便携主目录
 4. **缩略图懒生成、一次复用**：仅在图片/视频滚入前端可视区域时按需生成缩略图并落入 `cache/`，超上限按 LRU 清理。
 5. **原目录零侵入、不锁句柄**：外部媒体文件读完立即关闭系统文件句柄，避免阻塞 Windows 资源管理器移动或重命名文件夹。
 
-## 3. 按业务拆分的 SQLite 表结构（单一事实来源）
+## 3. 按业务域拆分的 SQLite 表结构（单一事实来源）
 
 设计原则：
-- **按业务域拆表、书签域内统一自引用**：书签（`bookmarks`，用 `parent_id IS NULL` 表示网站根、非空指向所属网站）、纯文件附件（`attachments`，直接关联 `bookmark_id` 无多态 `owner_type`）、外部媒体目录与文件（`library_roots` / `folders` / `media_files`）各司其职，既避免媒体大表混入书签，又让网站与网页在标签、附件与全文检索上完全平级；
-- **无外键 + `STRICT` 严格模式**：所有普通表末尾开启 `STRICT`（与 MySQL 类似拦截非法数据类型），不声明 `REFERENCES` 外键，所有删除联动由 Go 事务显式执行；
-- **纯整型自增主键**：不预留 `uuid`，保持索引紧凑；未来若需多端合并，单独提供离线合并工具按域名、归一化 URL 或轻指纹匹配；
-- **高频列平铺 + 多元元信息进 JSON**：媒体高频查询字段（宽高、时长、大小、指纹）保留独立列，图片/视频丰富的扩展元信息（如拍摄 EXIF、AI 绘图参数、主色调、视频编码详情、来源信息等）统一存入 `media_files.meta_json`；
+- **业务域解耦、极简扁平**：
+  - **书签域（MVP 1）**：书签（`bookmarks`）完全扁平（无 `Site/Page` 自引用层级，前端按 `domain` 动态分组），域名图标独立存入极简缓存表 `domain_icons`，纯文件附件（`attachments`）挂在书签下，书签专用标签字典与关联表（`bookmark_tags` / `bookmark_tag_map`）与未来图库标签完全隔离、互不串台；
+  - **本地媒体/文件库域（MVP 2）**：`library_roots` / `folders` / `media_files` 与独立的 `media_tags` / `folder_tag_map` / `media_tag_map` 各司其职，底层目录树天然兼容图片、视频与个人文件；
+- **简单直白优先、避免过度封装**：MVP 1 书签量级下**不建 FTS5 虚表与触发器、不维护 Go 内存标签镜像**，查询全部走清晰直观的平面 SQL（单表 `LIKE` + 索引覆盖子查询），全量返回不分页，SQLite 始终是唯一状态真相；
+- **无外键 + `STRICT` 严格模式**：暂不启用 SQLite 外键，实体间删除联动与一致性在 Go 仓储层事务中显式控制；所有普通表统一开启 `STRICT` 模式拦截非法数据类型；
+- **纯整型自增主键 + 规范化入库**：不预留 `uuid`，保持索引紧凑；标签名写入前由 Go 统一转小写判重，消除大小写手误导致的重复标签；
+- **高频列平铺 + 多元元信息进 JSON（MVP 2）**：媒体高频查询字段（宽高、时长、大小、指纹）保留独立列，丰富扩展元信息（EXIF、AI 绘图参数、主色调、编解码详情等）统一存入 `media_files.meta_json`；
 - **重建与 Windows 兼容提前落位**：每个外部根目录强制建一条 `rel_path = ''` 根文件夹节点；文件夹带 `status` 且重建期不硬删；路径与文件名唯一约束使用 `COLLATE NOCASE` 兼容 Windows 大小写不敏感。
 
 ```sql
 -- ==========================================
--- 一、统一书签（网站 + 网页）与纯文件附件（MVP 1）
+-- 一、书签域：扁平书签、域名图标、托管附件与独立标签（MVP 1）
 -- ==========================================
 
--- 1. 书签（自引用单表：parent_id IS NULL 为网站根，非 NULL 指向所属网站；按归一化域名自动归属/建站）
-CREATE TABLE bookmarks (
+-- 1. 书签主表（扁平单表，无 Site/Page 层级；前端按 domain 动态分组，全量返回不分页）
+CREATE TABLE IF NOT EXISTS bookmarks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    parent_id   INTEGER,                     -- NULL = 网站根（Site），非 NULL = 旗下网页（Page）
-    domain      TEXT NOT NULL COLLATE NOCASE,-- 归一化域名（合并 www. 前缀，保留非默认端口）
     url         TEXT NOT NULL,               -- 入库前做安全无损规范化
+    domain      TEXT NOT NULL COLLATE NOCASE,-- 归一化域名（小写、合并 www.、保留非默认端口）
     title       TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
-    favicon_key TEXT NOT NULL DEFAULT '',    -- icons/ 下的图标文件名
-    created_at  INTEGER NOT NULL,
-    updated_at  INTEGER NOT NULL
+    created_at  INTEGER NOT NULL             -- 收藏时间（Unix 秒），默认按此倒序
 ) STRICT;
 
--- 仅对网站根强制域名大小写不敏感唯一；同域名下允许存在多条子网页
-CREATE UNIQUE INDEX idx_bookmarks_site_domain
-    ON bookmarks(domain) WHERE parent_id IS NULL;
-CREATE INDEX idx_bookmarks_parent ON bookmarks(parent_id);
-CREATE INDEX idx_bookmarks_url ON bookmarks(url);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_domain ON bookmarks(domain);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_url    ON bookmarks(url);
 
--- 2. 纯文件附件（仅挂载在书签下，不带独立标签；删除宿主时可选连带删除，支持全局孤儿扫描）
-CREATE TABLE attachments (
+-- 2. 域名图标缓存表（同域名多条书签共享 1 个图标，文件位于 QuickStashData/icons/）
+CREATE TABLE IF NOT EXISTS domain_icons (
+    domain   TEXT PRIMARY KEY COLLATE NOCASE,
+    icon_key TEXT NOT NULL                   -- icons/ 下的图标文件名
+) STRICT;
+
+-- 3. 托管纯文件附件（挂载在书签下，不带独立标签；删除宿主或附件时同步删除托管磁盘副本）
+CREATE TABLE IF NOT EXISTS attachments (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    bookmark_id   INTEGER NOT NULL,        -- 直接指向 bookmarks.id，无 owner_type
-    rel_path      TEXT NOT NULL UNIQUE,    -- 相对 QuickStashData/ 路径，如 files/2026/12/xxx.pdf
+    bookmark_id   INTEGER NOT NULL,
+    rel_path      TEXT NOT NULL UNIQUE,      -- 相对 QuickStashData/ 路径，如 files/2026/12/xxx.pdf
     original_name TEXT NOT NULL,
-    mime_type     TEXT NOT NULL DEFAULT '',
     file_size     INTEGER NOT NULL DEFAULT 0,
-    note          TEXT NOT NULL DEFAULT '',
-    sort_order    INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL
+    description   TEXT NOT NULL DEFAULT '',
+    sort_order    INTEGER NOT NULL DEFAULT 0 -- 预留后续自由拖拽排序
 ) STRICT;
 
-CREATE INDEX idx_attachments_bookmark ON attachments(bookmark_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_bookmark ON attachments(bookmark_id);
+
+-- 4. 书签独立标签字典（入库前统一转小写；平铺存储含 "::" 的多级标签名供前端渲染树）
+CREATE TABLE IF NOT EXISTS bookmark_tags (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE
+) STRICT;
+
+-- 5. 书签-标签关联表
+CREATE TABLE IF NOT EXISTS bookmark_tag_map (
+    bookmark_id INTEGER NOT NULL,
+    tag_id      INTEGER NOT NULL,
+    PRIMARY KEY (bookmark_id, tag_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_bookmark_tag_map_tag
+    ON bookmark_tag_map(tag_id, bookmark_id);
 
 -- ==========================================
--- 二、外部本地媒体/文件库与目录树（MVP 2）
+-- 二、外部本地媒体/文件库、目录树与独立标签（MVP 2 规划）
 -- ==========================================
 
--- 4. 外部引用媒体库根目录
-CREATE TABLE library_roots (
+-- 6. 外部引用媒体库根目录
+CREATE TABLE IF NOT EXISTS library_roots (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL,
     root_path  TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -107,8 +124,8 @@ CREATE TABLE library_roots (
     updated_at INTEGER NOT NULL
 ) STRICT;
 
--- 5. 物理文件夹树（每个 root 强制包含一条 rel_path = '' 的根节点；扫描重建时先标 missing 不硬删）
-CREATE TABLE folders (
+-- 7. 物理文件夹树（每个 root 强制包含一条 rel_path = '' 的根节点；扫描重建时先标 missing 不硬删）
+CREATE TABLE IF NOT EXISTS folders (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     root_id     INTEGER NOT NULL,
     parent_id   INTEGER,                      -- 根节点为 NULL
@@ -122,17 +139,17 @@ CREATE TABLE folders (
     UNIQUE (root_id, rel_path)
 ) STRICT;
 
-CREATE INDEX idx_folders_parent ON folders(parent_id);
+CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
 
--- 6. 本地媒体与个人文件（图片 / GIF / 视频 / 文档，均归属某个 folders 节点）
-CREATE TABLE media_files (
+-- 8. 本地媒体与个人文件（图片 / GIF / 视频 / 文档，均归属某个 folders 节点）
+CREATE TABLE IF NOT EXISTS media_files (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     root_id     INTEGER NOT NULL,
     folder_id   INTEGER NOT NULL,
     kind        TEXT NOT NULL CHECK (kind IN ('image', 'video', 'file')),
     file_name   TEXT NOT NULL COLLATE NOCASE, -- 仅存文件名，文件夹改名时不写条目
     title       TEXT NOT NULL DEFAULT '',
-    description TEXT NOT NULL DEFAULT '',     -- 表情包文案 / 媒体说明
+    description TEXT NOT NULL DEFAULT '',     -- 表情包文案 / 媒体或文件说明
     mime_type   TEXT NOT NULL DEFAULT '',
     file_size   INTEGER NOT NULL DEFAULT 0,
     mtime_unix  INTEGER NOT NULL DEFAULT 0,   -- 增量扫描首层跳过依据
@@ -149,74 +166,54 @@ CREATE TABLE media_files (
     UNIQUE (folder_id, file_name)
 ) STRICT;
 
-CREATE INDEX idx_media_files_root ON media_files(root_id);
-CREATE INDEX idx_media_files_kind_status ON media_files(kind, status);
-CREATE INDEX idx_media_files_quick_hash ON media_files(file_size, quick_hash);
+CREATE INDEX IF NOT EXISTS idx_media_files_root ON media_files(root_id);
+CREATE INDEX IF NOT EXISTS idx_media_files_kind_status ON media_files(kind, status);
+CREATE INDEX IF NOT EXISTS idx_media_files_quick_hash ON media_files(file_size, quick_hash);
 
--- ==========================================
--- 三、统一标签与按业务拆分的关联表（无外键，由 Go 事务维护清理）
--- ==========================================
-
-CREATE TABLE tags (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    name       TEXT NOT NULL UNIQUE, -- 区分大小写；平铺存储含 "::" 的多级标签名
-    created_at INTEGER NOT NULL
+-- 9. 媒体/文件库独立标签字典与关联表（与书签标签彻底隔离，统一转小写）
+CREATE TABLE IF NOT EXISTS media_tags (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE
 ) STRICT;
 
-CREATE TABLE bookmark_tags (
-    bookmark_id INTEGER NOT NULL,
-    tag_id      INTEGER NOT NULL,
-    PRIMARY KEY (bookmark_id, tag_id)
-) STRICT;
-CREATE INDEX idx_bookmark_tags_tag ON bookmark_tags(tag_id, bookmark_id);
-
-CREATE TABLE folder_tags (
+CREATE TABLE IF NOT EXISTS folder_tag_map (
     folder_id INTEGER NOT NULL,
     tag_id    INTEGER NOT NULL,
     PRIMARY KEY (folder_id, tag_id)
 ) STRICT;
-CREATE INDEX idx_folder_tags_tag ON folder_tags(tag_id, folder_id);
+CREATE INDEX IF NOT EXISTS idx_folder_tag_map_tag ON folder_tag_map(tag_id, folder_id);
 
-CREATE TABLE media_tags (
+CREATE TABLE IF NOT EXISTS media_tag_map (
     media_id INTEGER NOT NULL,
     tag_id   INTEGER NOT NULL,
     PRIMARY KEY (media_id, tag_id)
 ) STRICT;
-CREATE INDEX idx_media_tags_tag ON media_tags(tag_id, media_id);
-
--- ==========================================
--- 四、按业务域拆分的 FTS5 外部内容全文索引（虚拟表不支持 STRICT）
--- ==========================================
-
-CREATE VIRTUAL TABLE bookmarks_fts USING fts5(
-    title, description, domain, url,
-    content='bookmarks', content_rowid='id', tokenize='trigram'
-);
-
-CREATE VIRTUAL TABLE media_files_fts USING fts5(
-    title, description, file_name,
-    content='media_files', content_rowid='id', tokenize='trigram'
-);
+CREATE INDEX IF NOT EXISTS idx_media_tag_map_tag ON media_tag_map(tag_id, media_id);
 ```
 
-> 说明：FTS5 虚表通过 SQLite Trigger 与对应业务表在同一事务内自动同步维护，保持 `1:1` 外部内容映射零冲突，并保留 `rebuild` 作为兜底修复手段；孤儿附件全局扫描通过比对 `attachments` 有效宿主与 `QuickStashData/files/` 磁盘文件差集完成清理。
+> 说明：
+> - 书签或单条附件删除时，事务内先查出 `rel_path`、删除数据库行，提交后同步删除 `QuickStashData/files/` 下对应托管副本；维护页提供极简磁盘孤儿扫描（对比数据库有效 `rel_path` 与磁盘文件差集，列出清单由用户确认后清理）。
+> - MVP 2 若媒体条目达到数万级且 `LIKE` 检索出现延迟，可按需为 `media_files` 补充 `media_files_fts`（FTS5 外部内容虚表），MVP 1 不提前引入。
 
-## 4. 查询、检索与 Go 内存标签运算策略
+## 4. 查询、检索与更新策略
 
-### 4.1 中英文混合全文搜索
-- **基础方案（FTS5 `trigram` + 短词降级）**：
-  - 查询词按空格拆分：`>= 3` 字符走对应业务域的 `*_fts MATCH ?`（转义 `-`、`:`、`*`、`"` 等 FTS5 特殊符号），`1~2` 字符自动降级为 `LIKE '%词%'`；
-  - 单视图检索（如仅查书签或仅查图库）直接命中单张业务表；跨类型全局检索由 Go 并行或顺序查询 `bookmarks`、`media_files` 后在内存合并排序。
-- **后续优化备选（轻量 CJK Bigram 预分词 + FTS5 `unicode61`）**：
-  - 若未来数据达数万条且中文 2 字高频词降级 `LIKE` 出现延迟，可在写入 FTS5 前用纯 Go 对连续中文按 2 字滑窗切分并切换至 `unicode61`，无需更换底层引擎。
+### 4.1 书签域直白 SQL 检索（MVP 1，无 FTS5、无内存镜像）
+在个人书签规模（通常数百至数千条）下，直接依赖 SQLite 16 MB 页缓存与紧凑索引即可在 1~5 ms 内完成全量筛选，**不引入 Go 内存缓存同步或 FTS5 双写路径**：
+- **中英文关键词检索**：按空格拆词，每个词生成一条 `(title LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\')` 条件（自动支持 1~2 字中文短词与任意子串，无短词降级割裂）。
+- **多标签 `AND` / `OR` / `NOT` 筛选**（全部命中 `bookmark_tag_map` 联合主键与反向覆盖索引）：
+  - **交集（AND）**：`id IN (SELECT bookmark_id FROM bookmark_tag_map WHERE tag_id IN (...) GROUP BY bookmark_id HAVING COUNT(*) = N)`
+  - **并集（OR）**：`id IN (SELECT bookmark_id FROM bookmark_tag_map WHERE tag_id IN (...))`
+  - **排除（NOT）**：`NOT EXISTS (SELECT 1 FROM bookmark_tag_map m WHERE m.bookmark_id = bookmarks.id AND m.tag_id IN (...))`
+- **全量返回与批量组装**：检索结果不分页（保障前端按 `domain` 完整分组），随后通过扁平批量 SQL 一次性补齐每条书签的标签、附件数与域名图标，零 N+1 查询。
+- **标签统计与联想**：标签列表 + 引用计数通过 `LEFT JOIN bookmark_tag_map ... GROUP BY t.id` 单条 SQL 返回；输入联想直接查 `bookmark_tags` 后在 Go 侧按前缀/层级段优先排序。
 
-### 4.2 标签交集 / 并集 / 排除与向下继承（Go 全量内存标签索引）
-采用 **Go 全量内存标签索引 + SQLite 平面查询**，不使用复杂的 `WITH RECURSIVE` 递归 SQL、闭包表或动态标签 `JOIN` 拼接，也不落盘额外索引缓存文件（SQLite 始终是唯一事实来源）：
-- **启动全量加载（毫秒级，四位数数据常驻 < 2 MB）**：启动时直接从 SQLite 加载 `tags`、`bookmarks`（仅 `id -> parent_id` 归属，`0` 表示网站根）与 `bookmark_tags`（MVP 2 同步扩展 `folders` 目录树、`folder_tags` 与 `media_tags`）至内存索引（受 `sync.RWMutex` 保护，所有写操作仅在数据库提交成功后增量同步或重载）。
-- **查询执行流程**：
-  1. 针对前端传入的 `AND`（必含）、`OR`（任含）、`NOT`（排除）标签条件，直接在 Go 内存中对全部书签（网站与网页平级）统一求值（子网页自动合并**自身标签 ∪ 父节点继承标签**），亚毫秒级产出命中的 `bookmarkIDs`；
-  2. 叠加关键词搜索时，SQLite 仅执行单表 `bookmarks_fts` 查询（零标签 `JOIN`），在 Go 中取交集并回表加载展示详情，最后在返回前端前按父站点聚合组装；
-  3. 标签列表与引用计数、输入联想补全、实体自身/继承标签读取全部由内存零 SQL 完成；修改网站或文件夹标签时仅写 1 条关联记录并刷新内存，**零批量写盘**。
+### 4.2 全量 Update + 后端比对按需写盘
+业务模块更新接口对前端保持**全量提交**（减少零散局部更新接口），后端在事务内先查询当前记录与已有标签比对：
+- 基础字段（如 `url`/`domain`/`title`/`description`）未变化时跳过 `UPDATE`（零无效写盘）；任意字段变化时执行一条**固定全列 `UPDATE` SQL**（避免动态拼列复杂度）；
+- 标签集合未变化时跳过 `bookmark_tag_map` 的删插操作。
+
+### 4.3 本地媒体库文件夹继承与检索（MVP 2 规划）
+MVP 2 存在多层嵌套物理文件夹的标签向下继承与潜在万级图片规模，届时在媒体库域内按需引入专用的轻量内存目录树/标签继承计算（或递归 CTE）以及可选的 `media_files_fts`，与书签域保持隔离。
 
 ## 5. 轻指纹算法与快速重建 / 认领机制
 
@@ -232,6 +229,6 @@ CREATE VIRTUAL TABLE media_files_fts USING fts5(
 | :--- | :--- | :--- |
 | **整个媒体库换盘符 / 根目录搬家** | 仅修改 `library_roots.root_path` 1 行 | `< 1 ms`，零文件读取 |
 | **应用内重命名文件夹** | 系统改名后，仅更新该 `folders` 记录及其少量后代 `rel_path`（`media_files` 仅存 `folder_id + file_name`，不写条目） | `< 2 ms`，零条目写盘 |
-| **外部资源管理器移动/改名/增删（重建细则留待 MVP 2 实现时细化）** | 1. 仅 `stat` 检查 `file_size + mtime_unix`，未变文件直接跳过；<br>2. 消失的文件夹与文件先标记 `status = 'missing'`（不硬删、不置空 `folder_id`）；<br>3. 对新路径计算轻指纹，按 `(file_size, quick_hash)` 将候选 `missing` 记录重新绑定（多份相同文件时优先按同名与同级目录匹配）；<br>4. 目录整体改名/移动时，按目录内多数文件指纹自动恢复文件夹描述与 `folder_tags`。 | 1 万未变文件 `stat` 约 0.1~0.3 秒；千级变动认领在 1 秒内完成 |
+| **外部资源管理器移动/改名/增删（重建细则留待 MVP 2 实现时细化）** | 1. 仅 `stat` 检查 `file_size + mtime_unix`，未变文件直接跳过；原地编辑内容的个人文件按路径直接命中更新指纹，不丢 Tag 与描述；<br>2. 消失的文件夹与文件先标记 `status = 'missing'`（不硬删、不置空 `folder_id`）；<br>3. 对新路径计算轻指纹，按 `(file_size, quick_hash)` 将候选 `missing` 记录重新绑定（多份相同文件时优先按同名与同级目录匹配；同时外部改名且改内容的文件不做模糊猜测，旧记录留 `missing`）；<br>4. 目录整体改名/移动时，按目录内多数文件指纹自动恢复文件夹描述与 `folder_tags`。 | 1 万未变文件 `stat` 约 0.1~0.3 秒；千级变动认领在 1 秒内完成 |
 
 > 兜底扩展：日常全部元数据仅存 `quickstash.db`；若未来需单独导出某图集文件夹给他人，可按需提供手动菜单导出纯文本 JSON 清单（不含缩略图）。

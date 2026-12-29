@@ -18,11 +18,11 @@
 - [产品概览](./01-product/overview.md) — 产品定位、核心场景、分阶段 MVP 范围与不做项
 
 ### 02 UI / UX 设计（`02-design/`）
-- [信息架构与核心交互设计](./02-design/information-architecture.md) — 实体层级、标签交并集与继承规则、图库/视频浏览与重建交互
-- [Bookmark（收藏）Tab UI / UX 交互设计](./02-design/bookmarks-ui-ux.md) — 无常驻左栏与无弹窗工作台、网站卡片/网页列表分形态浏览、面包屑与右栏联动及接口对齐清单
+- [信息架构与核心交互设计](./02-design/information-architecture.md) — 扁平书签与本地目录信息模型、分域独立标签与文件夹继承、浏览与重建交互
+- [Bookmark（收藏）Tab UI / UX 交互设计](./02-design/bookmarks-ui-ux.md) — 扁平书签按域名动态分组卡片/列表浏览、统一右栏详情检查器、无弹窗交互与接口契约清单
 
 ### 03 技术架构（`03-architecture/`）
-- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、SQLite 配置、按业务拆分的表结构、Go 内存标签运算与轻指纹重建
+- [存储与数据库架构](./03-architecture/storage-and-database.md) — 便携目录结构、SQLite 配置、按业务域隔离的极简表结构、直白 SQL 检索与轻指纹重建
 - [运行时通信与媒体服务架构](./03-architecture/runtime-and-media-bridge.md) — MyGo 四层通信、本地回环媒体服务与可选 FFmpeg 启动探测及功能分级
 - [前端架构与技术选型](./03-architecture/frontend-architecture.md) — React 19 + Tailwind CSS v4 + Radix/shadcn + Zustand + TanStack Virtual 选型与状态边界
 
@@ -32,7 +32,7 @@
 - [前端开发规范](../src/AGENTS.md) — 前端目录分层、React 19 / TypeScript、Tailwind Token 与虚拟滚动约束
 
 ### 04 决策记录（`04-decisions/`）
-- [ADR-0001：存储引擎与媒体元数据架构选型](./04-decisions/0001-storage-and-metadata-architecture.md) — 纯 Go SQLite + FTS5 选型对比与元数据存放取舍
+- [ADR-0001：存储引擎与媒体元数据架构选型](./04-decisions/0001-storage-and-metadata-architecture.md) — 纯 Go SQLite 选型对比、书签直白 SQL 检索修订与元数据存放取舍
 - [ADR-0002：前后端通信与可选 FFmpeg 架构选型](./04-decisions/0002-runtime-bridge-and-optional-ffmpeg.md) — 四层通信替代自定义协议/gRPC 及外部可选 FFmpeg 决策理由
 - [ADR 模板](./04-decisions/_template.md) — 新建决策记录时复制使用
 
