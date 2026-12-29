@@ -1,7 +1,6 @@
 package bookmark
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,237 +15,349 @@ import (
 // ServiceOptions configures optional collaborators for the bookmark Service.
 // Nil fields are valid and gracefully disable optional features until wired.
 type ServiceOptions struct {
-	Attachments      AttachmentHook
-	Fetcher          MetaFetcher
-	IconsDir         string
-	OnFaviconUpdated func(FaviconUpdatedEvent)
+	Attachments         AttachmentHook
+	Fetcher             MetaFetcher
+	IconsDir            string
+	OnDomainIconUpdated func(DomainIconUpdatedEvent)
 }
 
-// Service orchestrates unified bookmark persistence, automatic domain attribution,
-// tag-index synchronization, and search/metadata workflows.
+// Service orchestrates flat bookmark CRUD, domain icon caching, bookmark-scoped tag
+// management, and direct SQL search.
 type Service struct {
-	db               *db.DB
-	repo             *repo
-	tags             TagStore
-	attachments      AttachmentHook
-	fetcher          MetaFetcher
-	iconsDir         string
-	onFaviconUpdated func(FaviconUpdatedEvent)
+	db                  *db.DB
+	repo                *repo
+	attachments         AttachmentHook
+	fetcher             MetaFetcher
+	iconsDir            string
+	onDomainIconUpdated func(DomainIconUpdatedEvent)
 }
 
-// NewService constructs a bookmark Service backed by database and tags.
-func NewService(database *db.DB, tags TagStore, opts ServiceOptions) (*Service, error) {
+// NewService constructs a bookmark Service backed by database.
+func NewService(database *db.DB, opts ServiceOptions) (*Service, error) {
 	if database == nil {
 		return nil, errors.New("bookmark service requires a non-nil database")
 	}
-	if tags == nil {
-		return nil, errors.New("bookmark service requires a non-nil tag store")
-	}
 	return &Service{
-		db:               database,
-		repo:             newRepo(database),
-		tags:             tags,
-		attachments:      opts.Attachments,
-		fetcher:          opts.Fetcher,
-		iconsDir:         strings.TrimSpace(opts.IconsDir),
-		onFaviconUpdated: opts.OnFaviconUpdated,
+		db:                  database,
+		repo:                newRepo(database),
+		attachments:         opts.Attachments,
+		fetcher:             opts.Fetcher,
+		iconsDir:            strings.TrimSpace(opts.IconsDir),
+		onDomainIconUpdated: opts.OnDomainIconUpdated,
 	}, nil
 }
 
-// --- Unified Read / Update / Delete ---
+// --- URL Inspection & Creation ---
 
-// Get returns full details for any bookmark (site root or child page).
-func (s *Service) Get(ctx context.Context, id int64) (BookmarkDetail, error) {
-	if err := validatePositiveID(id); err != nil {
-		return BookmarkDetail{}, err
-	}
-
-	item, err := s.repo.getByID(ctx, s.db.SQL(), id)
+// InspectURL validates and normalizes rawURL and checks for existing bookmarks with
+// the same normalized URL.
+func (s *Service) InspectURL(ctx context.Context, rawURL string) (URLInspectResult, error) {
+	parsed, err := NormalizeURL(rawURL)
 	if err != nil {
-		return BookmarkDetail{}, err
+		return URLInspectResult{}, err
 	}
-
-	var (
-		parentRef  *BookmarkRef
-		childCount int
-	)
-	if item.IsSite() {
-		childCount, err = s.repo.countChildren(ctx, s.db.SQL(), id)
-		if err != nil {
-			return BookmarkDetail{}, err
-		}
-	} else {
-		parent, err := s.repo.getByID(ctx, s.db.SQL(), item.ParentID)
-		if err != nil {
-			return BookmarkDetail{}, err
-		}
-		ref := parent.Ref()
-		parentRef = &ref
-	}
-
-	attCount, err := s.countSingleBookmarkAttachments(ctx, id)
+	matches, err := s.repo.findByURL(ctx, s.db.SQL(), parsed.NormalizedURL)
 	if err != nil {
-		return BookmarkDetail{}, err
+		return URLInspectResult{}, err
 	}
-	return s.buildDetail(item, parentRef, childCount, attCount)
+	return URLInspectResult{
+		NormalizedURL:     parsed.NormalizedURL,
+		Domain:            parsed.Domain,
+		HasDuplicate:      len(matches) > 0,
+		ExistingBookmarks: matches,
+	}, nil
 }
 
-// Update edits a site root or child page, optionally migrating a child page to another
-// site root and replacing direct tags within a single transaction.
-func (s *Service) Update(ctx context.Context, in UpdateBookmarkInput) (BookmarkDetail, error) {
-	if err := validatePositiveID(in.ID); err != nil {
-		return BookmarkDetail{}, err
-	}
-	if in.ParentID < 0 {
-		return BookmarkDetail{}, fmt.Errorf("%w: %d", ErrInvalidID, in.ParentID)
-	}
+// Create normalizes the URL and tag names, inserts a flat bookmark, binds any tags,
+// and fetches the domain's favicon if it is not yet cached in domain_icons.
+func (s *Service) Create(ctx context.Context, in CreateInput) (BookmarkItem, error) {
 	parsed, err := NormalizeURL(in.URL)
 	if err != nil {
-		return BookmarkDetail{}, err
+		return BookmarkItem{}, err
+	}
+	tagNames, err := tag.NormalizeNames(in.Tags)
+	if err != nil {
+		return BookmarkItem{}, err
 	}
 
 	var (
-		existing    Bookmark
-		updated     Bookmark
-		tagOnCommit func()
+		created     Bookmark
+		createdTags = []tag.Tag{}
+		iconKey     string
+		hasIcon     bool
 	)
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		var txErr error
-		existing, txErr = s.repo.getByID(ctx, tx, in.ID)
-		if txErr != nil {
-			return txErr
-		}
-
-		targetParentID, txErr := s.resolveUpdatedParentTx(ctx, tx, existing, in.ParentID)
-		if txErr != nil {
-			return txErr
-		}
-
-		title := strings.TrimSpace(in.Title)
-		if existing.IsSite() {
-			title = cmp.Or(title, parsed.Domain)
-		}
-
-		updated, txErr = s.repo.update(ctx, tx, Bookmark{
-			ID:          in.ID,
-			ParentID:    targetParentID,
-			Domain:      parsed.Domain,
+		created, txErr = s.repo.create(ctx, tx, Bookmark{
 			URL:         parsed.NormalizedURL,
-			Title:       title,
+			Domain:      parsed.Domain,
+			Title:       strings.TrimSpace(in.Title),
 			Description: strings.TrimSpace(in.Description),
-			UpdatedAt:   time.Now().Unix(),
+			CreatedAt:   time.Now().Unix(),
 		})
 		if txErr != nil {
 			return txErr
 		}
-
-		if in.UpdateTags {
-			_, tagOnCommit, txErr = s.tags.SetEntityTagsTx(ctx, tx, tag.EntityBookmark, updated.ID, in.Tags)
+		if len(tagNames) > 0 {
+			createdTags, txErr = s.repo.replaceBookmarkTagsTx(ctx, tx, created.ID, tagNames)
 			if txErr != nil {
 				return txErr
 			}
 		}
+		iconKey, hasIcon, txErr = s.repo.getDomainIcon(ctx, tx, created.Domain)
+		return txErr
+	})
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+
+	if !hasIcon {
+		// TODO(async-task): enqueue domain favicon fetch onto internal/task after commit
+		// instead of executing synchronously here so Create returns immediately.
+		if fetchedKey, _ := s.fetchAndPersistDomainIcon(ctx, parsed, "", true); fetchedKey != "" {
+			iconKey = fetchedKey
+		}
+	}
+
+	return BookmarkItem{
+		Bookmark:        created,
+		DomainIconKey:   iconKey,
+		Tags:            nonNilTags(createdTags),
+		AttachmentCount: 0,
+	}, nil
+}
+
+// --- Read / Full-Object Update / Delete ---
+
+// Get returns full details for a single bookmark by ID.
+func (s *Service) Get(ctx context.Context, id int64) (BookmarkItem, error) {
+	if err := validatePositiveID(id); err != nil {
+		return BookmarkItem{}, err
+	}
+
+	item, err := s.repo.getByID(ctx, s.db.SQL(), id)
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+	tags, err := s.repo.listBookmarkTags(ctx, s.db.SQL(), id)
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+	iconKey, _, err := s.repo.getDomainIcon(ctx, s.db.SQL(), item.Domain)
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+	attCount, err := s.countSingleBookmarkAttachments(ctx, id)
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+	return BookmarkItem{
+		Bookmark:        item,
+		DomainIconKey:   iconKey,
+		Tags:            nonNilTags(tags),
+		AttachmentCount: attCount,
+	}, nil
+}
+
+// Update accepts the full bookmark state from the frontend, compares against current
+// database values, and only writes to SQLite when base fields or tags actually changed.
+func (s *Service) Update(ctx context.Context, in UpdateInput) (BookmarkItem, error) {
+	if err := validatePositiveID(in.ID); err != nil {
+		return BookmarkItem{}, err
+	}
+	parsed, err := NormalizeURL(in.URL)
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+	tagNames, err := tag.NormalizeNames(in.Tags)
+	if err != nil {
+		return BookmarkItem{}, err
+	}
+
+	title := strings.TrimSpace(in.Title)
+	desc := strings.TrimSpace(in.Description)
+
+	var (
+		staleIconKey    string
+		needNewIcon     bool
+		domainChanged   bool
+	)
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, txErr := s.repo.getByID(ctx, tx, in.ID)
+		if txErr != nil {
+			return txErr
+		}
+		existingTags, txErr := s.repo.listBookmarkTags(ctx, tx, in.ID)
+		if txErr != nil {
+			return txErr
+		}
+
+		// Compare base fields before writing to avoid redundant disk writes.
+		baseChanged := existing.URL != parsed.NormalizedURL ||
+			existing.Domain != parsed.Domain ||
+			existing.Title != title ||
+			existing.Description != desc
+
+		if baseChanged {
+			if txErr := s.repo.update(ctx, tx, Bookmark{
+				ID:          in.ID,
+				URL:         parsed.NormalizedURL,
+				Domain:      parsed.Domain,
+				Title:       title,
+				Description: desc,
+			}); txErr != nil {
+				return txErr
+			}
+		}
+
+		// Compare tag name sets before rewriting bookmark_tag_map.
+		existingNames := make([]string, len(existingTags))
+		for i, t := range existingTags {
+			existingNames[i] = t.Name
+		}
+		if !tag.EqualNameSets(existingNames, tagNames) {
+			if _, txErr := s.repo.replaceBookmarkTagsTx(ctx, tx, in.ID, tagNames); txErr != nil {
+				return txErr
+			}
+		}
+
+		// Clean up old domain icon if the domain changed and no bookmarks remain on it.
+		if existing.Domain != parsed.Domain {
+			domainChanged = true
+			staleIconKey, txErr = s.cleanupOrphanDomainIconTx(ctx, tx, existing.Domain)
+			if txErr != nil {
+				return txErr
+			}
+			_, hasNewIcon, txErr := s.repo.getDomainIcon(ctx, tx, parsed.Domain)
+			if txErr != nil {
+				return txErr
+			}
+			needNewIcon = !hasNewIcon
+		}
 		return nil
 	})
 	if err != nil {
-		return BookmarkDetail{}, err
+		return BookmarkItem{}, err
 	}
 
-	if updated.ParentID != existing.ParentID {
-		s.tags.RegisterBookmark(updated.ID, updated.ParentID)
+	s.removeIconFile(staleIconKey)
+	if domainChanged && needNewIcon {
+		_, _ = s.fetchAndPersistDomainIcon(ctx, parsed, "", true)
 	}
-	if tagOnCommit != nil {
-		tagOnCommit()
-	}
-	return s.Get(context.WithoutCancel(ctx), updated.ID)
+
+	return s.Get(context.WithoutCancel(ctx), in.ID)
 }
 
-// Delete removes any bookmark along with its direct tags, optional attachments, and
-// (for site roots) its cached favicon file on disk after commit.
-// Bookmarks that still own child pages are rejected with ErrHasChildren.
-func (s *Service) Delete(ctx context.Context, id int64, opts DeleteOptions) error {
+// Delete removes a bookmark along with its tag associations, managed attachments (and
+// their disk copies), and the domain icon cache entry if it was the last bookmark on that domain.
+func (s *Service) Delete(ctx context.Context, id int64) error {
 	if err := validatePositiveID(id); err != nil {
 		return err
 	}
 
 	var (
-		deletedSiteFavicon string
-		tagOnCommit        func()
-		attOnCommit        func()
+		attOnCommit  func()
+		staleIconKey string
 	)
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		item, txErr := s.repo.getByID(ctx, tx, id)
+		existing, txErr := s.repo.getByID(ctx, tx, id)
 		if txErr != nil {
 			return txErr
 		}
-		childCount, txErr := s.repo.countChildren(ctx, tx, id)
-		if txErr != nil {
-			return txErr
-		}
-		if childCount > 0 {
-			return fmt.Errorf("%w: bookmark id=%d still has %d child page(s)", ErrHasChildren, id, childCount)
-		}
-
-		tagOnCommit, txErr = s.tags.DeleteEntityTagsTx(ctx, tx, tag.EntityBookmark, id)
-		if txErr != nil {
+		if txErr := s.repo.deleteBookmarkTagsTx(ctx, tx, id); txErr != nil {
 			return txErr
 		}
 		if s.attachments != nil {
-			attOnCommit, txErr = s.attachments.DeleteByBookmarkTx(ctx, tx, id, opts.DeleteAttachments)
+			attOnCommit, txErr = s.attachments.DeleteByBookmarkTx(ctx, tx, id)
 			if txErr != nil {
 				return txErr
 			}
 		}
-		if item.IsSite() {
-			deletedSiteFavicon = item.FaviconKey
+		if txErr := s.repo.delete(ctx, tx, id); txErr != nil {
+			return txErr
 		}
-		return s.repo.delete(ctx, tx, id)
+		staleIconKey, txErr = s.cleanupOrphanDomainIconTx(ctx, tx, existing.Domain)
+		return txErr
 	})
 	if err != nil {
 		return err
 	}
 
-	if tagOnCommit != nil {
-		tagOnCommit()
-	}
-	s.tags.UnregisterBookmark(id)
 	if attOnCommit != nil {
 		attOnCommit()
 	}
-	s.removeSiteFaviconFile(deletedSiteFavicon)
+	s.removeIconFile(staleIconKey)
 	return nil
 }
 
-// --- Listing ---
+// --- Full-Result Listing & Filtering ---
 
-// ListSites returns all site roots ordered by SortBy with child counts and direct tags hydrated.
-func (s *Service) ListSites(ctx context.Context, in ListSitesInput) ([]BookmarkSummary, error) {
+// List returns all matching bookmarks (without pagination) hydrated with domain icons,
+// tags, and attachment counts so the frontend can group cleanly by domain.
+func (s *Service) List(ctx context.Context, in ListInput) ([]BookmarkItem, error) {
 	sortBy, err := normalizeSortOrder(in.SortBy)
 	if err != nil {
 		return nil, err
 	}
 
-	sites, err := s.repo.listSites(ctx, s.db.SQL(), sortBy)
+	nf := tag.NormalizeFilter(in.TagFilter)
+	if nf.Impossible {
+		return []BookmarkItem{}, nil
+	}
+
+	rows, err := s.repo.listBookmarks(ctx, s.db.SQL(), listSpec{
+		terms:     splitQueryTerms(in.Query),
+		tagFilter: nf,
+		domain:    strings.ToLower(strings.TrimSpace(in.Domain)),
+		sortBy:    sortBy,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(sites) == 0 {
-		return []BookmarkSummary{}, nil
+	if len(rows) == 0 {
+		return []BookmarkItem{}, nil
 	}
 
-	ids := bookmarkIDs(sites)
-	childCounts, err := s.repo.countChildrenByParentIDs(ctx, s.db.SQL(), ids)
+	return s.hydrateItems(ctx, rows)
+}
+
+func (s *Service) hydrateItems(ctx context.Context, rows []Bookmark) ([]BookmarkItem, error) {
+	ids := make([]int64, len(rows))
+	domainSet := make(map[string]struct{}, len(rows))
+	domains := make([]string, 0, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+		lowerDomain := strings.ToLower(row.Domain)
+		if _, seen := domainSet[lowerDomain]; !seen {
+			domainSet[lowerDomain] = struct{}{}
+			domains = append(domains, lowerDomain)
+		}
+	}
+
+	tagsByID, err := s.repo.listBookmarkTagsBatch(ctx, s.db.SQL(), ids)
 	if err != nil {
 		return nil, err
 	}
-	tagsByID := s.tags.GetBookmarkTagsBatch(ids)
+	iconsByDomain, err := s.repo.listDomainIconsByDomains(ctx, s.db.SQL(), domains)
+	if err != nil {
+		return nil, err
+	}
 
-	out := make([]BookmarkSummary, len(sites))
-	for i, site := range sites {
-		out[i] = BookmarkSummary{
-			Bookmark:   site,
-			ChildCount: childCounts[site.ID],
-			OwnTags:    nonNilTags(tagsByID[site.ID].Own),
+	var attCounts map[int64]int
+	if s.attachments != nil {
+		attCounts, err = s.attachments.CountByBookmarks(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("batch count bookmark attachments: %w", err)
+		}
+	}
+
+	out := make([]BookmarkItem, len(rows))
+	for i, row := range rows {
+		out[i] = BookmarkItem{
+			Bookmark:        row,
+			DomainIconKey:   iconsByDomain[strings.ToLower(row.Domain)],
+			Tags:            nonNilTags(tagsByID[row.ID]),
+			AttachmentCount: attCounts[row.ID],
 		}
 	}
 	return out, nil
@@ -254,54 +365,19 @@ func (s *Service) ListSites(ctx context.Context, in ListSitesInput) ([]BookmarkS
 
 // --- Internal Helpers ---
 
-// resolveUpdatedParentTx enforces the two-level site->page invariant: site roots cannot
-// become child pages, and child pages can only migrate to an existing site root.
-func (s *Service) resolveUpdatedParentTx(ctx context.Context, tx *sql.Tx, existing Bookmark, requestedParentID int64) (int64, error) {
-	if requestedParentID == 0 || requestedParentID == existing.ParentID {
-		return existing.ParentID, nil
+func (s *Service) cleanupOrphanDomainIconTx(ctx context.Context, tx *sql.Tx, domain string) (string, error) {
+	remaining, err := s.repo.countByDomain(ctx, tx, domain)
+	if err != nil || remaining > 0 {
+		return "", err
 	}
-	if existing.IsSite() {
-		return 0, fmt.Errorf("%w: cannot assign parent to site root id=%d", ErrInvalidParent, existing.ID)
+	iconKey, found, err := s.repo.getDomainIcon(ctx, tx, domain)
+	if err != nil || !found {
+		return "", err
 	}
-	if requestedParentID == existing.ID {
-		return 0, fmt.Errorf("%w: bookmark cannot be its own parent", ErrInvalidParent)
+	if err := s.repo.deleteDomainIcon(ctx, tx, domain); err != nil {
+		return "", err
 	}
-	target, err := s.resolveTargetSiteRootTx(ctx, tx, requestedParentID)
-	if err != nil {
-		return 0, err
-	}
-	return target.ID, nil
-}
-
-func (s *Service) resolveTargetSiteRootTx(ctx context.Context, tx *sql.Tx, targetID int64) (Bookmark, error) {
-	target, err := s.repo.getByID(ctx, tx, targetID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Bookmark{}, fmt.Errorf("%w: parent id=%d not found", ErrInvalidParent, targetID)
-		}
-		return Bookmark{}, err
-	}
-	if !target.IsSite() {
-		return Bookmark{}, fmt.Errorf("%w: parent id=%d must be a site root", ErrInvalidParent, targetID)
-	}
-	return target, nil
-}
-
-func (s *Service) buildDetail(item Bookmark, parent *BookmarkRef, childCount, attCount int) (BookmarkDetail, error) {
-	entityTags, err := s.tags.GetEntityTags(tag.EntityBookmark, item.ID)
-	if err != nil {
-		return BookmarkDetail{}, fmt.Errorf("read tags for bookmark id=%d: %w", item.ID, err)
-	}
-	return BookmarkDetail{
-		BookmarkSummary: BookmarkSummary{
-			Bookmark:   item,
-			ChildCount: childCount,
-			OwnTags:    nonNilTags(entityTags.Own),
-		},
-		Parent:          parent,
-		InheritedTags:   nonNilTags(entityTags.Inherited),
-		AttachmentCount: attCount,
-	}, nil
+	return iconKey, nil
 }
 
 func (s *Service) countSingleBookmarkAttachments(ctx context.Context, bookmarkID int64) (int, error) {
@@ -313,14 +389,6 @@ func (s *Service) countSingleBookmarkAttachments(ctx context.Context, bookmarkID
 		return 0, fmt.Errorf("count attachments for bookmark id=%d: %w", bookmarkID, err)
 	}
 	return counts[bookmarkID], nil
-}
-
-func bookmarkIDs(items []Bookmark) []int64 {
-	ids := make([]int64, len(items))
-	for i, item := range items {
-		ids[i] = item.ID
-	}
-	return ids
 }
 
 func validatePositiveID(id int64) error {

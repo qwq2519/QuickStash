@@ -279,7 +279,7 @@ func TestService_FetchPageMeta(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	svc, _, _ := newTestService(t, ServiceOptions{Fetcher: fetcher})
+	svc, _ := newTestService(t, ServiceOptions{Fetcher: fetcher})
 
 	if _, err := svc.FetchPageMeta(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("FetchPageMeta invalid URL err = %v, want ErrInvalidURL", err)

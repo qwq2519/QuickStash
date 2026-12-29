@@ -4,535 +4,356 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"quickstash/internal/db"
 	"quickstash/internal/tag"
 )
 
-type stubAttachmentHook struct {
-	counts      map[int64]int
-	deleteCalls []stubDeleteCall
-	commitCalls int
+type stubFetcher struct {
+	iconKey   string
+	iconErr   string
+	iconCalls int
 }
 
-type stubDeleteCall struct {
-	bookmarkID  int64
-	deleteFiles bool
+func (f *stubFetcher) FetchPageMeta(_ context.Context, parsed ParsedURL) (PageMeta, error) {
+	return PageMeta{
+		NormalizedURL: parsed.NormalizedURL,
+		Domain:        parsed.Domain,
+		SiteURL:       parsed.SiteURL,
+		Title:         "Fetched Title",
+	}, nil
 }
 
-func (h *stubAttachmentHook) DeleteByBookmarkTx(_ context.Context, _ *sql.Tx, bookmarkID int64, deleteFiles bool) (func(), error) {
-	h.deleteCalls = append(h.deleteCalls, stubDeleteCall{
-		bookmarkID:  bookmarkID,
-		deleteFiles: deleteFiles,
-	})
-	return func() { h.commitCalls++ }, nil
+func (f *stubFetcher) FetchFavicon(_ context.Context, parsed ParsedURL) (FaviconResult, error) {
+	f.iconCalls++
+	return FaviconResult{
+		NormalizedURL: parsed.NormalizedURL,
+		Domain:        parsed.Domain,
+		FaviconKey:    f.iconKey,
+		FetchError:    f.iconErr,
+	}, nil
 }
 
-func (h *stubAttachmentHook) CountByBookmarks(_ context.Context, bookmarkIDs []int64) (map[int64]int, error) {
+type stubAttachments struct {
+	counts        map[int64]int
+	deletedTxIDs  []int64
+	committedIDs  []int64
+}
+
+func (a *stubAttachments) DeleteByBookmarkTx(_ context.Context, _ *sql.Tx, bookmarkID int64) (func(), error) {
+	a.deletedTxIDs = append(a.deletedTxIDs, bookmarkID)
+	return func() {
+		a.committedIDs = append(a.committedIDs, bookmarkID)
+	}, nil
+}
+
+func (a *stubAttachments) CountByBookmarks(_ context.Context, bookmarkIDs []int64) (map[int64]int, error) {
 	out := make(map[int64]int, len(bookmarkIDs))
 	for _, id := range bookmarkIDs {
-		out[id] = h.counts[id]
+		out[id] = a.counts[id]
 	}
 	return out, nil
 }
 
-func newTestService(t *testing.T, opts ServiceOptions) (*Service, *tag.Service, *db.DB) {
+func newTestService(t *testing.T, opts ServiceOptions) (*Service, *db.DB) {
 	t.Helper()
 	database, err := db.OpenInMemory()
 	if err != nil {
-		t.Fatalf("open in-memory db: %v", err)
+		t.Fatalf("OpenInMemory: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	tagSvc, err := tag.NewService(context.Background(), database)
+	svc, err := NewService(database, opts)
 	if err != nil {
-		t.Fatalf("init tag service: %v", err)
+		t.Fatalf("NewService: %v", err)
 	}
-	svc, err := NewService(database, tagSvc, opts)
-	if err != nil {
-		t.Fatalf("init bookmark service: %v", err)
-	}
-	return svc, tagSvc, database
+	return svc, database
 }
 
-func TestServiceCreateBookmarkAutoSiteAndExplicitParent(t *testing.T) {
+func TestService_CreateInspectGetUpdateAndDelete(t *testing.T) {
 	ctx := context.Background()
-	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
-
-	// 1. Subpage URL with ParentID == 0 auto-creates the "github.com" site root
-	// and registers both in the tag index. Child pages do not own favicons.
-	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   "https://www.github.com/egoist/mygo?utm_source=test",
-		Title: "MyGo",
-		Tags:  []string{"dev::go", "desktop"},
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark page1: %v", err)
-	}
-	if page1.IsSite() {
-		t.Fatalf("expected child page, got site root: %+v", page1)
-	}
-	if page1.Parent == nil || page1.Parent.Domain != "github.com" || page1.Parent.URL != "https://github.com" {
-		t.Fatalf("auto-created parent ref = %+v, want github.com", page1.Parent)
-	}
-	if page1.FaviconKey != "" {
-		t.Fatalf("child page faviconKey = %q, want empty", page1.FaviconKey)
-	}
-	if len(page1.OwnTags) != 2 || len(page1.InheritedTags) != 0 {
-		t.Fatalf("page1 tags = (own=%v, inherited=%v), want 2/0", page1.OwnTags, page1.InheritedTags)
-	}
-
-	// 2. Bare root URL for an existing site domain returns ErrSiteAlreadyExists.
-	if _, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://github.com/"}); !errors.Is(err, ErrSiteAlreadyExists) {
-		t.Fatalf("duplicate root URL err = %v, want ErrSiteAlreadyExists", err)
-	}
-
-	// 3. Second subpage under same domain reuses the existing site root with zero tags.
-	page2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   "github.com/golang/go/",
-		Title: "Go Repo",
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark page2: %v", err)
-	}
-	if page2.ParentID != page1.ParentID {
-		t.Fatalf("expected second page to reuse site %d, got %d", page1.ParentID, page2.ParentID)
-	}
-	if page2.OwnTags == nil || len(page2.OwnTags) != 0 {
-		t.Fatalf("expected non-nil empty ownTags, got %#v", page2.OwnTags)
-	}
-
-	// 4. Untagged auto-created site root and untagged page2 must appear in NOT-only tag filters.
-	var desktopID int64
-	for _, info := range tagSvc.ListTags() {
-		if info.Name == "desktop" {
-			desktopID = info.ID
-		}
-	}
-	if desktopID == 0 {
-		t.Fatal("expected desktop tag to exist")
-	}
-	matched := tagSvc.MatchBookmarks(tag.Filter{Exclude: []int64{desktopID}})
-	if !slices.Equal(matched.IDs, []int64{page1.ParentID, page2.ID}) {
-		t.Fatalf("NOT-only MatchBookmarks = %v, want [%d %d]", matched.IDs, page1.ParentID, page2.ID)
-	}
-
-	// 5. Adding tags to the site root immediately surfaces as inherited tags on its child pages.
-	updatedSite, err := svc.Update(ctx, UpdateBookmarkInput{
-		ID:         page1.ParentID,
-		URL:        "https://github.com",
-		Title:      "GitHub",
-		UpdateTags: true,
-		Tags:       []string{"code", "dev::go"},
-	})
-	if err != nil {
-		t.Fatalf("Update site root: %v", err)
-	}
-	if updatedSite.ChildCount != 2 || len(updatedSite.OwnTags) != 2 || updatedSite.Parent != nil {
-		t.Fatalf("updatedSite = %+v, want childCount=2, 2 ownTags, nil parent", updatedSite)
-	}
-
-	// Own and inherited tags stay separate without cross-deduplication ("dev::go" in both).
-	reloaded, err := svc.Get(ctx, page1.ID)
-	if err != nil {
-		t.Fatalf("Get page1: %v", err)
-	}
-	if len(reloaded.OwnTags) != 2 || len(reloaded.InheritedTags) != 2 {
-		t.Fatalf("reloaded tags = (own=%v, inherited=%v), want 2/2", reloaded.OwnTags, reloaded.InheritedTags)
-	}
-
-	// 6. Explicit ParentID > 0 attaches even a subdomain root URL directly under the chosen site root.
-	subPage, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		ParentID: page1.ParentID,
-		URL:      "https://docs.github.com/",
-		Title:    "GitHub Docs",
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark explicit ParentID: %v", err)
-	}
-	if subPage.IsSite() || subPage.ParentID != page1.ParentID || subPage.Domain != "docs.github.com" {
-		t.Fatalf("unexpected subPage: %+v", subPage)
-	}
-	if len(subPage.InheritedTags) != 2 {
-		t.Fatalf("expected subPage to inherit 2 tags from explicit parent site, got %v", subPage.InheritedTags)
-	}
-	sites, err := svc.ListSites(ctx, ListSitesInput{})
-	if err != nil || len(sites) != 1 {
-		t.Fatalf("expected still 1 site root (no extra docs.github.com site), got (%+v, %v)", sites, err)
-	}
-
-	// 7. Bare root URL with ParentID == 0 for a new domain creates a standalone site root.
-	standaloneSite, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:  "https://excalidraw.com/",
-		Tags: []string{"drawing"},
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark standalone root: %v", err)
-	}
-	if !standaloneSite.IsSite() || standaloneSite.Title != "excalidraw.com" || standaloneSite.Parent != nil {
-		t.Fatalf("unexpected standalone site root: %+v", standaloneSite)
-	}
-
-	// Reject explicit ParentID pointing to a missing ID or a child page.
-	if _, err := svc.CreateBookmark(ctx, CreateBookmarkInput{ParentID: 9999, URL: "https://example.com/a"}); !errors.Is(err, ErrInvalidParent) {
-		t.Fatalf("missing ParentID err = %v, want ErrInvalidParent", err)
-	}
-	if _, err := svc.CreateBookmark(ctx, CreateBookmarkInput{ParentID: page1.ID, URL: "https://example.com/b"}); !errors.Is(err, ErrInvalidParent) {
-		t.Fatalf("child ParentID err = %v, want ErrInvalidParent", err)
-	}
-}
-
-func TestServiceTransactionRollbackDoesNotPolluteTagIndex(t *testing.T) {
-	ctx := context.Background()
-	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
-
-	// Invalid tag name aborts CreateBookmark after auto-creating both site root and child page.
-	_, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:  "https://rollback.example.com/article",
-		Tags: []string{"valid_tag", "bad#tag"},
-	})
-	if !errors.Is(err, tag.ErrInvalidName) {
-		t.Fatalf("CreateBookmark invalid tag err = %v, want tag.ErrInvalidName", err)
-	}
-
-	sites, err := svc.ListSites(ctx, ListSitesInput{})
-	if err != nil || len(sites) != 0 {
-		t.Fatalf("expected 0 sites after rollback, got (%+v, %v)", sites, err)
-	}
-	if gotTags := tagSvc.ListTags(); len(gotTags) != 0 {
-		t.Fatalf("expected 0 tags after rollback, got %+v", gotTags)
-	}
-	if match := tagSvc.MatchBookmarks(tag.Filter{Exclude: []int64{999}}); len(match.IDs) != 0 {
-		t.Fatalf("expected empty in-memory universe after rollback, got %v", match.IDs)
-	}
-}
-
-func TestServiceUpdateParentMigrationAndHierarchyGuards(t *testing.T) {
-	ctx := context.Background()
-	svc, tagSvc, _ := newTestService(t, ServiceOptions{})
-
-	siteA, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-a.dev", Tags: []string{"from_a"}})
-	if err != nil {
-		t.Fatalf("create siteA: %v", err)
-	}
-	siteB, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-b.dev", Tags: []string{"from_b"}})
-	if err != nil {
-		t.Fatalf("create siteB: %v", err)
-	}
-
-	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-a.dev/p1", Title: "P1"})
-	if err != nil {
-		t.Fatalf("create page1: %v", err)
-	}
-	page2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://site-a.dev/p2", Title: "P2"})
-	if err != nil {
-		t.Fatalf("create page2: %v", err)
-	}
-
-	// Reject invalid hierarchy edits: site root cannot get a parent, child cannot nest under another child.
-	if _, err := svc.Update(ctx, UpdateBookmarkInput{ID: siteA.ID, ParentID: siteB.ID, URL: siteA.URL}); !errors.Is(err, ErrInvalidParent) {
-		t.Fatalf("assigning parent to site root err = %v, want ErrInvalidParent", err)
-	}
-	if _, err := svc.Update(ctx, UpdateBookmarkInput{ID: page1.ID, ParentID: page2.ID, URL: page1.URL}); !errors.Is(err, ErrInvalidParent) {
-		t.Fatalf("nesting child under child err = %v, want ErrInvalidParent", err)
-	}
-	if _, err := svc.Update(ctx, UpdateBookmarkInput{ID: page1.ID, ParentID: 9999, URL: page1.URL}); !errors.Is(err, ErrInvalidParent) {
-		t.Fatalf("migrating to missing parent err = %v, want ErrInvalidParent", err)
-	}
-
-	// Valid migration of page1 from siteA to siteB switches inherited tags immediately.
-	moved, err := svc.Update(ctx, UpdateBookmarkInput{
-		ID:       page1.ID,
-		ParentID: siteB.ID,
-		URL:      page1.URL,
-		Title:    "Moved P1",
-	})
-	if err != nil {
-		t.Fatalf("Update migrate parent: %v", err)
-	}
-	if moved.ParentID != siteB.ID || moved.Parent == nil || moved.Parent.ID != siteB.ID {
-		t.Fatalf("moved parent = (%d, %+v), want siteB=%d", moved.ParentID, moved.Parent, siteB.ID)
-	}
-	if len(moved.InheritedTags) != 1 || moved.InheritedTags[0].Name != "from_b" {
-		t.Fatalf("inherited tags after move = %v, want [from_b]", moved.InheritedTags)
-	}
-
-	// Clearing a site root's title via Update falls back to its normalized domain,
-	// whereas child pages may keep an empty title.
-	clearedSite, err := svc.Update(ctx, UpdateBookmarkInput{
-		ID:    siteA.ID,
-		URL:   siteA.URL,
-		Title: "   ",
-	})
-	if err != nil || clearedSite.Title != "site-a.dev" {
-		t.Fatalf("Update blank site title = (%+v, %v), want fallback %q", clearedSite, err, "site-a.dev")
-	}
-
-	tagA := siteA.OwnTags[0].ID
-	tagB := siteB.OwnTags[0].ID
-	if got := tagSvc.MatchBookmarks(tag.Filter{All: []int64{tagB}}); !slices.Equal(got.IDs, []int64{siteB.ID, page1.ID}) {
-		t.Errorf("MatchBookmarks(tagB) = %v, want [%d %d]", got.IDs, siteB.ID, page1.ID)
-	}
-	if got := tagSvc.MatchBookmarks(tag.Filter{All: []int64{tagA}}); !slices.Equal(got.IDs, []int64{siteA.ID, page2.ID}) {
-		t.Errorf("MatchBookmarks(tagA) = %v, want [%d %d]", got.IDs, siteA.ID, page2.ID)
-	}
-}
-
-func TestServiceDeleteProtectionAndAttachmentHook(t *testing.T) {
-	ctx := context.Background()
-	att := &stubAttachmentHook{counts: map[int64]int{}}
-	svc, tagSvc, _ := newTestService(t, ServiceOptions{Attachments: att})
-
-	site, err := svc.CreateBookmark(ctx, CreateBookmarkInput{URL: "https://docs.example.com", Tags: []string{"docs"}})
-	if err != nil {
-		t.Fatalf("create site: %v", err)
-	}
-	page, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:  "https://docs.example.com/intro",
-		Tags: []string{"intro"},
-	})
-	if err != nil {
-		t.Fatalf("create page: %v", err)
-	}
-
-	att.counts[site.ID] = 2
-	att.counts[page.ID] = 3
-
-	if d, err := svc.Get(ctx, site.ID); err != nil || d.AttachmentCount != 2 {
-		t.Fatalf("Get(site) attachmentCount = (%d, %v), want 2", d.AttachmentCount, err)
-	}
-	if d, err := svc.Get(ctx, page.ID); err != nil || d.AttachmentCount != 3 {
-		t.Fatalf("Get(page) attachmentCount = (%d, %v), want 3", d.AttachmentCount, err)
-	}
-
-	// Deleting site root while it has children must fail with ErrHasChildren.
-	if err := svc.Delete(ctx, site.ID, DeleteOptions{DeleteAttachments: true}); !errors.Is(err, ErrHasChildren) {
-		t.Fatalf("Delete site with children err = %v, want ErrHasChildren", err)
-	}
-	if att.commitCalls != 0 {
-		t.Fatalf("expected 0 attachment commits on rejected delete, got %d", att.commitCalls)
-	}
-
-	// Delete child first, then delete the now-empty site root.
-	if err := svc.Delete(ctx, page.ID, DeleteOptions{DeleteAttachments: true}); err != nil {
-		t.Fatalf("Delete page: %v", err)
-	}
-	if err := svc.Delete(ctx, site.ID, DeleteOptions{DeleteAttachments: false}); err != nil {
-		t.Fatalf("Delete site: %v", err)
-	}
-
-	if len(att.deleteCalls) != 2 ||
-		att.deleteCalls[0] != (stubDeleteCall{bookmarkID: page.ID, deleteFiles: true}) ||
-		att.deleteCalls[1] != (stubDeleteCall{bookmarkID: site.ID, deleteFiles: false}) {
-		t.Fatalf("unexpected attachment delete calls: %+v", att.deleteCalls)
-	}
-	if att.commitCalls != 2 {
-		t.Fatalf("attachment commit callbacks = %d, want 2", att.commitCalls)
-	}
-	for _, info := range tagSvc.ListTags() {
-		if info.RefCount != 0 {
-			t.Errorf("tag %q still has RefCount=%d after deletes", info.Name, info.RefCount)
-		}
-	}
-}
-
-func TestServiceInspectURL(t *testing.T) {
-	ctx := context.Background()
-	svc, _, _ := newTestService(t, ServiceOptions{})
-
-	p1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   "https://www.go.dev/doc/?utm_source=x",
-		Title: "Beta",
-		Tags:  []string{"lang"},
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark p1: %v", err)
-	}
-
-	// InspectURL returns normalized preview, isRootUrl flag, site preview, and duplicate matches.
-	dup, err := svc.InspectURL(ctx, "https://www.go.dev/doc")
-	if err != nil {
-		t.Fatalf("InspectURL dup: %v", err)
-	}
-	if !dup.HasDuplicate || dup.IsRootURL || dup.SiteURL != "https://go.dev" || dup.ExistingSite == nil ||
-		len(dup.ExistingBookmarks) != 1 || dup.ExistingBookmarks[0].ID != p1.ID {
-		t.Fatalf("unexpected InspectURL dup: %+v", dup)
-	}
-
-	rootInspect, err := svc.InspectURL(ctx, "https://go.dev/")
-	if err != nil {
-		t.Fatalf("InspectURL root: %v", err)
-	}
-	if !rootInspect.IsRootURL || rootInspect.ExistingSite == nil {
-		t.Fatalf("unexpected InspectURL root: %+v", rootInspect)
-	}
-
-	nonDup, err := svc.InspectURL(ctx, "go.dev/new")
-	if err != nil {
-		t.Fatalf("InspectURL nonDup: %v", err)
-	}
-	if nonDup.HasDuplicate || nonDup.IsRootURL || nonDup.ExistingBookmarks == nil || len(nonDup.ExistingBookmarks) != 0 || nonDup.ExistingSite == nil {
-		t.Fatalf("unexpected InspectURL nonDup: %+v", nonDup)
-	}
-	if _, err := svc.InspectURL(ctx, "javascript:alert(1)"); !errors.Is(err, ErrInvalidURL) {
-		t.Fatalf("InspectURL invalid err = %v, want ErrInvalidURL", err)
-	}
-}
-
-func TestServiceSiteOnlyFaviconCreateUpdateAndRefresh(t *testing.T) {
-	var (
-		fetchMode atomic.Int32 // 0: serve .ico, 1: serve .png, 2: return 500
-		headHits  atomic.Int32
-	)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		headHits.Add(1)
-		switch fetchMode.Load() {
-		case 0:
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte(`<html><head><link rel="icon" href="/favicon.ico"></head></html>`))
-		case 1:
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte(`<html><head><link rel="icon" href="/icon.png"></head></html>`))
-		default:
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	})
-	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
-		if fetchMode.Load() == 2 {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "image/x-icon")
-		_, _ = w.Write(minimalICO)
-	})
-	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(minimalPNG)
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
 	iconsDir := t.TempDir()
-	fetcher := NewHTMLFetcher(FetcherOptions{
-		IconsDir:         iconsDir,
-		HTTPClient:       srv.Client(),
-		IconFallbackURLs: []string{},
+	fetcher := &stubFetcher{iconKey: "github.png"}
+	attStub := &stubAttachments{counts: map[int64]int{}}
+
+	var iconEvents []DomainIconUpdatedEvent
+	svc, _ := newTestService(t, ServiceOptions{
+		Attachments: attStub,
+		Fetcher:     fetcher,
+		IconsDir:    iconsDir,
+		OnDomainIconUpdated: func(ev DomainIconUpdatedEvent) {
+			iconEvents = append(iconEvents, ev)
+		},
 	})
 
-	var events []FaviconUpdatedEvent
+	// Seed dummy icon file on disk to verify cleanup later.
+	_ = os.WriteFile(filepath.Join(iconsDir, "github.png"), []byte("png"), 0o644)
+
+	// 1. Inspect empty URL state.
+	ins0, err := svc.InspectURL(ctx, "https://www.GitHub.com/egoist/mygo/?utm_source=x")
+	if err != nil || ins0.HasDuplicate || ins0.Domain != "github.com" || ins0.NormalizedURL != "https://www.github.com/egoist/mygo" {
+		t.Fatalf("InspectURL initial = (%+v, %v)", ins0, err)
+	}
+
+	// 2. Create first bookmark on github.com: auto-fetches icon and lowercases tags.
+	b1, err := svc.Create(ctx, CreateInput{
+		URL:         "https://www.GitHub.com/egoist/mygo/",
+		Title:       "  MyGo  ",
+		Description: "  Desktop GUI  ",
+		Tags:        []string{"Dev::Go", "GUI", "dev::go"},
+	})
+	if err != nil {
+		t.Fatalf("Create b1: %v", err)
+	}
+	if b1.Domain != "github.com" || b1.Title != "MyGo" || b1.Description != "Desktop GUI" || b1.DomainIconKey != "github.png" {
+		t.Fatalf("unexpected b1: %+v", b1)
+	}
+	if got := tagNames(b1.Tags); !slices.Equal(got, []string{"dev::go", "gui"}) {
+		t.Fatalf("b1 tags = %v, want [dev::go gui]", got)
+	}
+	if fetcher.iconCalls != 1 || len(iconEvents) != 1 || iconEvents[0].Domain != "github.com" {
+		t.Fatalf("expected 1 domain icon fetch/event, calls=%d events=%+v", fetcher.iconCalls, iconEvents)
+	}
+
+	// 3. Create second bookmark on same domain: reuses cached domain_icons without refetching.
+	b2, err := svc.Create(ctx, CreateInput{
+		URL:   "https://github.com/golang/go",
+		Title: "Go Repo",
+		Tags:  []string{"dev::go"},
+	})
+	if err != nil {
+		t.Fatalf("Create b2: %v", err)
+	}
+	if b2.DomainIconKey != "github.png" || fetcher.iconCalls != 1 {
+		t.Fatalf("b2 should reuse domain icon without refetch: icon=%q calls=%d", b2.DomainIconKey, fetcher.iconCalls)
+	}
+
+	// 4. InspectURL reports duplicate for b1.
+	ins1, err := svc.InspectURL(ctx, "https://www.github.com/egoist/mygo")
+	if err != nil || !ins1.HasDuplicate || len(ins1.ExistingBookmarks) != 1 || ins1.ExistingBookmarks[0].ID != b1.ID {
+		t.Fatalf("InspectURL duplicate = (%+v, %v)", ins1, err)
+	}
+
+	// 5. Get hydrates attachment count.
+	attStub.counts[b1.ID] = 3
+	got1, err := svc.Get(ctx, b1.ID)
+	if err != nil || got1.AttachmentCount != 3 || got1.DomainIconKey != "github.png" {
+		t.Fatalf("Get b1 = (%+v, %v)", got1, err)
+	}
+
+	// 6. Full-object Update: identical payload is a safe no-op; changed payload updates fields and tags.
+	same1, err := svc.Update(ctx, UpdateInput{
+		ID:          b1.ID,
+		URL:         b1.URL,
+		Title:       "MyGo",
+		Description: "Desktop GUI",
+		Tags:        []string{"GUI", "dev::go"}, // different order & casing, same normalized set
+	})
+	if err != nil || same1.Title != "MyGo" || !slices.Equal(tagNames(same1.Tags), []string{"dev::go", "gui"}) {
+		t.Fatalf("Update no-op = (%+v, %v)", same1, err)
+	}
+
+	updated1, err := svc.Update(ctx, UpdateInput{
+		ID:          b1.ID,
+		URL:         "https://example.org/mygo",
+		Title:       "MyGo Docs",
+		Description: "Updated",
+		Tags:        []string{"docs"},
+	})
+	if err != nil {
+		t.Fatalf("Update b1: %v", err)
+	}
+	if updated1.Domain != "example.org" || updated1.Title != "MyGo Docs" || updated1.Description != "Updated" {
+		t.Fatalf("updated1 fields mismatch: %+v", updated1)
+	}
+	if got := tagNames(updated1.Tags); !slices.Equal(got, []string{"docs"}) {
+		t.Fatalf("updated1 tags = %v, want [docs]", got)
+	}
+	// b2 is still on github.com, so github.png must remain on disk.
+	if _, err := os.Stat(filepath.Join(iconsDir, "github.png")); err != nil {
+		t.Fatalf("github.png should remain while b2 exists: %v", err)
+	}
+
+	// 7. Delete b2 (last bookmark on github.com): cleans attachments hook + orphan domain icon file.
+	if err := svc.Delete(ctx, b2.ID); err != nil {
+		t.Fatalf("Delete b2: %v", err)
+	}
+	if !slices.Equal(attStub.deletedTxIDs, []int64{b2.ID}) || !slices.Equal(attStub.committedIDs, []int64{b2.ID}) {
+		t.Fatalf("attachment delete hook not invoked cleanly: tx=%v committed=%v", attStub.deletedTxIDs, attStub.committedIDs)
+	}
+	if _, err := os.Stat(filepath.Join(iconsDir, "github.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected orphan github.png to be deleted, stat err=%v", err)
+	}
+	if _, err := svc.Get(ctx, b2.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get deleted b2 err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestService_ListSearchTagsDomainAndSort(t *testing.T) {
 	ctx := context.Background()
-	svc, _, database := newTestService(t, ServiceOptions{
+	svc, database := newTestService(t, ServiceOptions{})
+
+	bGo, err := svc.Create(ctx, CreateInput{
+		URL:         "https://go.dev/doc",
+		Title:       "Go 语言文档",
+		Description: "100% 实用手册_v1",
+		Tags:        []string{"dev::go", "docs"},
+	})
+	if err != nil {
+		t.Fatalf("create bGo: %v", err)
+	}
+	bRust, err := svc.Create(ctx, CreateInput{
+		URL:         "https://rust-lang.org/learn",
+		Title:       "Rust Book",
+		Description: "系统编程语言",
+		Tags:        []string{"dev::rust", "docs"},
+	})
+	if err != nil {
+		t.Fatalf("create bRust: %v", err)
+	}
+	bGitHub, err := svc.Create(ctx, CreateInput{
+		URL:         "https://github.com/egoist/mygo",
+		Title:       "Alpha MyGo",
+		Description: "Go 桌面工具",
+		Tags:        []string{"dev::go", "archived"},
+	})
+	if err != nil {
+		t.Fatalf("create bGitHub: %v", err)
+	}
+
+	// Pin deterministic created_at timestamps for sort assertions.
+	_, _ = database.SQL().Exec(`UPDATE bookmarks SET created_at = 100 WHERE id = ?;`, bGo.ID)
+	_, _ = database.SQL().Exec(`UPDATE bookmarks SET created_at = 200 WHERE id = ?;`, bRust.ID)
+	_, _ = database.SQL().Exec(`UPDATE bookmarks SET created_at = 300 WHERE id = ?;`, bGitHub.ID)
+
+	tagIDByName := make(map[string]int64)
+	allTags, err := svc.ListTags(ctx)
+	if err != nil {
+		t.Fatalf("ListTags: %v", err)
+	}
+	for _, info := range allTags {
+		tagIDByName[info.Name] = info.ID
+	}
+
+	// 1. Default sort (created_desc) returns full list.
+	all, err := svc.List(ctx, ListInput{})
+	if err != nil || !slices.Equal(itemIDs(all), []int64{bGitHub.ID, bRust.ID, bGo.ID}) {
+		t.Fatalf("List default = (%v, %v)", itemIDs(all), err)
+	}
+
+	// 2. Title ascending and domain ascending sorts.
+	byTitle, err := svc.List(ctx, ListInput{SortBy: SortTitleAsc})
+	if err != nil || !slices.Equal(itemIDs(byTitle), []int64{bGitHub.ID, bGo.ID, bRust.ID}) {
+		t.Fatalf("List title_asc = (%v, %v)", itemIDs(byTitle), err)
+	}
+	byDomain, err := svc.List(ctx, ListInput{SortBy: SortDomainAsc})
+	if err != nil || !slices.Equal(itemIDs(byDomain), []int64{bGitHub.ID, bGo.ID, bRust.ID}) {
+		t.Fatalf("List domain_asc = (%v, %v)", itemIDs(byDomain), err)
+	}
+
+	// 3. Multi-word LIKE search (including 1-2 char Chinese terms and literal '%' / '_').
+	shortRes, err := svc.List(ctx, ListInput{Query: "语言 100% _v1"})
+	if err != nil || !slices.Equal(itemIDs(shortRes), []int64{bGo.ID}) {
+		t.Fatalf("List short/escaped LIKE = (%v, %v), want [%d]", itemIDs(shortRes), err, bGo.ID)
+	}
+
+	// 4. Tag AND + NOT combination.
+	andNot, err := svc.List(ctx, ListInput{
+		TagFilter: tag.Filter{
+			All:     []int64{tagIDByName["dev::go"]},
+			Exclude: []int64{tagIDByName["archived"]},
+		},
+	})
+	if err != nil || !slices.Equal(itemIDs(andNot), []int64{bGo.ID}) {
+		t.Fatalf("List AND+NOT = (%v, %v), want [%d]", itemIDs(andNot), err, bGo.ID)
+	}
+
+	// 5. Tag OR filter.
+	orRes, err := svc.List(ctx, ListInput{
+		TagFilter: tag.Filter{
+			Any: []int64{tagIDByName["dev::rust"], tagIDByName["archived"]},
+		},
+	})
+	if err != nil || !slices.Equal(itemIDs(orRes), []int64{bGitHub.ID, bRust.ID}) {
+		t.Fatalf("List OR = (%v, %v)", itemIDs(orRes), err)
+	}
+
+	// 6. Contradictory tag filter short-circuits to non-nil empty slice.
+	impossible, err := svc.List(ctx, ListInput{
+		TagFilter: tag.Filter{
+			All:     []int64{tagIDByName["docs"]},
+			Exclude: []int64{tagIDByName["docs"]},
+		},
+	})
+	if err != nil || impossible == nil || len(impossible) != 0 {
+		t.Fatalf("List impossible = (%#v, %v), want non-nil empty slice", impossible, err)
+	}
+
+	// 7. Domain filter.
+	byDom, err := svc.List(ctx, ListInput{Domain: "RUST-LANG.ORG"})
+	if err != nil || !slices.Equal(itemIDs(byDom), []int64{bRust.ID}) {
+		t.Fatalf("List domain = (%v, %v), want [%d]", itemIDs(byDom), err, bRust.ID)
+	}
+}
+
+func TestService_RefreshDomainIcon(t *testing.T) {
+	ctx := context.Background()
+	iconsDir := t.TempDir()
+	fetcher := &stubFetcher{iconKey: "old.ico"}
+
+	var events []DomainIconUpdatedEvent
+	svc, _ := newTestService(t, ServiceOptions{
 		Fetcher:  fetcher,
 		IconsDir: iconsDir,
-		OnFaviconUpdated: func(ev FaviconUpdatedEvent) {
+		OnDomainIconUpdated: func(ev DomainIconUpdatedEvent) {
 			events = append(events, ev)
 		},
 	})
 
-	// 1. Creating a child page on a new domain auto-creates the site root and fetches its favicon once.
-	page1, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   srv.URL + "/article-1",
-		Title: "Article 1",
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark page1: %v", err)
-	}
-	if page1.FaviconKey != "" {
-		t.Fatalf("child page faviconKey = %q, want empty", page1.FaviconKey)
-	}
-	if page1.Parent == nil || !strings.HasSuffix(page1.Parent.FaviconKey, ".ico") {
-		t.Fatalf("auto-created parent favicon = %+v, want .ico", page1.Parent)
-	}
-	firstKey := page1.Parent.FaviconKey
-	if len(events) != 1 || events[0] != (FaviconUpdatedEvent{SiteID: page1.ParentID, FaviconKey: firstKey}) {
-		t.Fatalf("events after auto-site create = %+v", events)
+	_ = os.WriteFile(filepath.Join(iconsDir, "old.ico"), []byte("ico"), 0o644)
+	_ = os.WriteFile(filepath.Join(iconsDir, "new.png"), []byte("png"), 0o644)
+
+	if _, err := svc.Create(ctx, CreateInput{URL: "https://example.com/a", Title: "A"}); err != nil {
+		t.Fatalf("Create: %v", err)
 	}
 
-	// 2. Adding another page under the existing site must NOT trigger another favicon fetch.
-	hitsBefore := headHits.Load()
-	page2, err := svc.CreateBookmark(ctx, CreateBookmarkInput{
-		URL:   srv.URL + "/article-2",
-		Title: "Article 2",
-	})
-	if err != nil {
-		t.Fatalf("CreateBookmark page2: %v", err)
+	// Refresh with new extension replaces DB row and cleans up old icon file.
+	fetcher.iconKey = "new.png"
+	if err := svc.RefreshDomainIcon(ctx, "EXAMPLE.COM"); err != nil {
+		t.Fatalf("RefreshDomainIcon success: %v", err)
 	}
-	if headHits.Load() != hitsBefore || page2.FaviconKey != "" || page2.Parent.FaviconKey != firstKey {
-		t.Fatalf("second page unexpectedly fetched favicon or dropped parent icon: hits=%d->%d page2=%+v", hitsBefore, headHits.Load(), page2)
+	if _, err := os.Stat(filepath.Join(iconsDir, "old.ico")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected old.ico removed on extension change, err=%v", err)
 	}
 
-	// 3. Updating site metadata must preserve the persisted favicon_key.
-	updatedSite, err := svc.Update(ctx, UpdateBookmarkInput{
-		ID:          page1.ParentID,
-		URL:         page1.Parent.URL,
-		Title:       "Renamed Site",
-		Description: "Updated description",
-	})
-	if err != nil || updatedSite.FaviconKey != firstKey {
-		t.Fatalf("Update dropped site favicon: (%+v, %v), want %q", updatedSite, err, firstKey)
+	// Failed refresh preserves existing iconKey and broadcasts error.
+	fetcher.iconKey = ""
+	fetcher.iconErr = "timeout"
+	if err := svc.RefreshDomainIcon(ctx, "example.com"); err != nil {
+		t.Fatalf("RefreshDomainIcon degraded err: %v", err)
 	}
+	last := events[len(events)-1]
+	if last.Domain != "example.com" || last.IconKey != "new.png" || last.Error != "timeout" {
+		t.Fatalf("unexpected failed refresh event: %+v", last)
+	}
+}
 
-	// 4. RefreshSiteFavicon rejects child pages with ErrNotSite.
-	if err := svc.RefreshSiteFavicon(ctx, page1.ID); !errors.Is(err, ErrNotSite) {
-		t.Fatalf("RefreshSiteFavicon(page) err = %v, want ErrNotSite", err)
+func tagNames(tags []tag.Tag) []string {
+	out := make([]string, len(tags))
+	for i, t := range tags {
+		out[i] = t.Name
 	}
-	if err := svc.RefreshSiteFavicon(ctx, 99999); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("RefreshSiteFavicon(missing) err = %v, want ErrNotFound", err)
-	}
+	return out
+}
 
-	// 5. RefreshSiteFavicon updates favicon_key, preserves updated_at, removes stale old-extension icon file, and emits event.
-	if _, err := database.SQL().ExecContext(ctx, `UPDATE bookmarks SET updated_at = 12345 WHERE id = ?;`, page1.ParentID); err != nil {
-		t.Fatalf("pin site updated_at: %v", err)
+func itemIDs(items []BookmarkItem) []int64 {
+	out := make([]int64, len(items))
+	for i, item := range items {
+		out[i] = item.ID
 	}
-	fetchMode.Store(1)
-	if err := svc.RefreshSiteFavicon(ctx, page1.ParentID); err != nil {
-		t.Fatalf("RefreshSiteFavicon(png): %v", err)
-	}
-	reloadedSite, err := svc.Get(ctx, page1.ParentID)
-	if err != nil || !strings.HasSuffix(reloadedSite.FaviconKey, ".png") || reloadedSite.UpdatedAt != 12345 {
-		t.Fatalf("reloaded site after png refresh = (%+v, %v), want .png with updatedAt=12345", reloadedSite, err)
-	}
-	secondKey := reloadedSite.FaviconKey
-	if _, err := os.Stat(filepath.Join(iconsDir, firstKey)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected stale icon %q to be removed, stat err = %v", firstKey, err)
-	}
-	if len(events) != 2 || events[1] != (FaviconUpdatedEvent{SiteID: page1.ParentID, FaviconKey: secondKey}) {
-		t.Fatalf("events after refresh success = %+v", events)
-	}
-
-	// 6. On refresh failure, existing icon is preserved and event reports the error.
-	fetchMode.Store(2)
-	if err := svc.RefreshSiteFavicon(ctx, page1.ParentID); err != nil {
-		t.Fatalf("RefreshSiteFavicon(fail) returned unexpected hard error: %v", err)
-	}
-	stillGood, err := svc.Get(ctx, page1.ParentID)
-	if err != nil || stillGood.FaviconKey != secondKey {
-		t.Fatalf("site favicon should be preserved on failed refresh: (%+v, %v)", stillGood, err)
-	}
-	if len(events) != 3 || events[2].SiteID != page1.ParentID || events[2].FaviconKey != secondKey || events[2].Error == "" {
-		t.Fatalf("events after failed refresh = %+v, want preserved key + non-empty error", events)
-	}
-
-	// 7. Deleting the site root after removing its children cleans up its saved icon file on disk.
-	if err := svc.Delete(ctx, page1.ID, DeleteOptions{}); err != nil {
-		t.Fatalf("Delete page1: %v", err)
-	}
-	if err := svc.Delete(ctx, page2.ID, DeleteOptions{}); err != nil {
-		t.Fatalf("Delete page2: %v", err)
-	}
-	if err := svc.Delete(ctx, page1.ParentID, DeleteOptions{}); err != nil {
-		t.Fatalf("Delete site: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(iconsDir, secondKey)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected deleted site's icon %q to be removed, stat err = %v", secondKey, err)
-	}
+	return out
 }
