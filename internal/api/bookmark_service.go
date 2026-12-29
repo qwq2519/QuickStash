@@ -11,7 +11,7 @@ import (
 
 var errBookmarkServiceUnavailable = errors.New("bookmark service is not initialized")
 
-// BookmarkService exposes unified bookmark management, search, and metadata/favicon
+// BookmarkService exposes flat bookmark management, full-result filtering, and metadata/domain-icon
 // fetching to the frontend via MyGo RPC bindings. It is a thin adapter with no business logic.
 type BookmarkService struct {
 	svc *bookmark.Service
@@ -24,8 +24,7 @@ func NewBookmarkService(svc *bookmark.Service) *BookmarkService {
 	return &BookmarkService{svc: svc}
 }
 
-// InspectURL validates and normalizes rawURL, reports whether it is a bare root URL,
-// previews the owning site root, and checks for duplicates.
+// InspectURL validates and normalizes rawURL and checks for existing duplicates.
 func (a *BookmarkService) InspectURL(ctx context.Context, rawURL string) (bookmark.URLInspectResult, error) {
 	if a == nil || a.svc == nil {
 		return bookmark.URLInspectResult{}, errBookmarkServiceUnavailable
@@ -38,83 +37,68 @@ func (a *BookmarkService) InspectURL(ctx context.Context, rawURL string) (bookma
 	return res, nil
 }
 
-// CreateBookmark creates a site root or child page based on ParentID and URL structure.
-// ParentID > 0 attaches directly under that site root; ParentID == 0 auto-detects site root
-// vs child page (auto-creating the domain's site root when needed).
-func (a *BookmarkService) CreateBookmark(ctx context.Context, in bookmark.CreateBookmarkInput) (bookmark.BookmarkDetail, error) {
+// Create inserts a flat bookmark, binds any tags, and caches the domain's favicon if absent.
+func (a *BookmarkService) Create(ctx context.Context, in bookmark.CreateInput) (bookmark.BookmarkItem, error) {
 	if a == nil || a.svc == nil {
-		return bookmark.BookmarkDetail{}, errBookmarkServiceUnavailable
+		return bookmark.BookmarkItem{}, errBookmarkServiceUnavailable
 	}
-	created, err := a.svc.CreateBookmark(ctx, in)
+	created, err := a.svc.Create(ctx, in)
 	if err != nil {
-		logUnexpectedBookmarkErr("create bookmark", err, "url", in.URL, "parent_id", in.ParentID)
-		return bookmark.BookmarkDetail{}, err
+		logUnexpectedBookmarkErr("create bookmark", err, "url", in.URL)
+		return bookmark.BookmarkItem{}, err
 	}
 	return created, nil
 }
 
-// Get returns full details for any bookmark (site root or child page).
-func (a *BookmarkService) Get(ctx context.Context, id int64) (bookmark.BookmarkDetail, error) {
+// Get returns full details for a bookmark by ID.
+func (a *BookmarkService) Get(ctx context.Context, id int64) (bookmark.BookmarkItem, error) {
 	if a == nil || a.svc == nil {
-		return bookmark.BookmarkDetail{}, errBookmarkServiceUnavailable
+		return bookmark.BookmarkItem{}, errBookmarkServiceUnavailable
 	}
-	detail, err := a.svc.Get(ctx, id)
+	item, err := a.svc.Get(ctx, id)
 	if err != nil {
 		logUnexpectedBookmarkErr("get bookmark", err, "id", id)
-		return bookmark.BookmarkDetail{}, err
+		return bookmark.BookmarkItem{}, err
 	}
-	return detail, nil
+	return item, nil
 }
 
-// Update edits a bookmark's metadata, optional parent site attribution, and optional direct tags.
-func (a *BookmarkService) Update(ctx context.Context, in bookmark.UpdateBookmarkInput) (bookmark.BookmarkDetail, error) {
+// Update accepts the full bookmark payload and persists only changed fields or tag sets.
+func (a *BookmarkService) Update(ctx context.Context, in bookmark.UpdateInput) (bookmark.BookmarkItem, error) {
 	if a == nil || a.svc == nil {
-		return bookmark.BookmarkDetail{}, errBookmarkServiceUnavailable
+		return bookmark.BookmarkItem{}, errBookmarkServiceUnavailable
 	}
 	updated, err := a.svc.Update(ctx, in)
 	if err != nil {
 		logUnexpectedBookmarkErr("update bookmark", err, "id", in.ID)
-		return bookmark.BookmarkDetail{}, err
+		return bookmark.BookmarkItem{}, err
 	}
 	return updated, nil
 }
 
-// Delete removes a bookmark and its direct tags. Site roots with remaining child pages are rejected.
-func (a *BookmarkService) Delete(ctx context.Context, id int64, opts bookmark.DeleteOptions) error {
+// Delete removes a bookmark, its tag links, its managed attachment copies, and any orphaned domain icon.
+func (a *BookmarkService) Delete(ctx context.Context, id int64) error {
 	if a == nil || a.svc == nil {
 		return errBookmarkServiceUnavailable
 	}
-	if err := a.svc.Delete(ctx, id, opts); err != nil {
+	if err := a.svc.Delete(ctx, id); err != nil {
 		logUnexpectedBookmarkErr("delete bookmark", err, "id", id)
 		return err
 	}
 	return nil
 }
 
-// ListSites returns all site roots ordered by SortBy with child counts and direct tags.
-func (a *BookmarkService) ListSites(ctx context.Context, in bookmark.ListSitesInput) ([]bookmark.BookmarkSummary, error) {
+// List returns all matching bookmarks (without pagination) hydrated with tags, icons, and attachment counts.
+func (a *BookmarkService) List(ctx context.Context, in bookmark.ListInput) ([]bookmark.BookmarkItem, error) {
 	if a == nil || a.svc == nil {
 		return nil, errBookmarkServiceUnavailable
 	}
-	sites, err := a.svc.ListSites(ctx, in)
+	items, err := a.svc.List(ctx, in)
 	if err != nil {
-		logUnexpectedBookmarkErr("list sites", err, "sort_by", in.SortBy)
+		logUnexpectedBookmarkErr("list bookmarks", err, "query", in.Query, "domain", in.Domain)
 		return nil, err
 	}
-	return sites, nil
-}
-
-// Search runs combined full-text and multi-tag AND/OR/NOT filtering across sites and pages as peers.
-func (a *BookmarkService) Search(ctx context.Context, in bookmark.SearchInput) (bookmark.SearchResult, error) {
-	if a == nil || a.svc == nil {
-		return bookmark.SearchResult{}, errBookmarkServiceUnavailable
-	}
-	res, err := a.svc.Search(ctx, in)
-	if err != nil {
-		logUnexpectedBookmarkErr("search bookmarks", err, "query", in.Query, "parent_id", in.ParentID)
-		return bookmark.SearchResult{}, err
-	}
-	return res, nil
+	return items, nil
 }
 
 // FetchPageMeta performs best-effort HTML <head> title and description extraction without fetching icons.
@@ -130,28 +114,24 @@ func (a *BookmarkService) FetchPageMeta(ctx context.Context, rawURL string) (boo
 	return meta, nil
 }
 
-// RefreshSiteFavicon triggers a site-only favicon re-fetch and broadcasts the result
-// via the bookmark:faviconUpdated event without modifying other bookmark fields.
-func (a *BookmarkService) RefreshSiteFavicon(ctx context.Context, siteID int64) error {
+// RefreshDomainIcon re-fetches the cached favicon for domain and broadcasts the result
+// via the bookmark:domainIconUpdated event.
+func (a *BookmarkService) RefreshDomainIcon(ctx context.Context, domain string) error {
 	if a == nil || a.svc == nil {
 		return errBookmarkServiceUnavailable
 	}
-	if err := a.svc.RefreshSiteFavicon(ctx, siteID); err != nil {
-		logUnexpectedBookmarkErr("refresh site favicon", err, "site_id", siteID)
+	if err := a.svc.RefreshDomainIcon(ctx, domain); err != nil {
+		logUnexpectedBookmarkErr("refresh domain icon", err, "domain", domain)
 		return err
 	}
 	return nil
 }
 
-// logUnexpectedBookmarkErr avoids noisy error logs for expected user-input or domain rejections.
 func logUnexpectedBookmarkErr(op string, err error, attrs ...any) {
 	if errors.Is(err, bookmark.ErrNotFound) ||
-		errors.Is(err, bookmark.ErrSiteAlreadyExists) ||
-		errors.Is(err, bookmark.ErrHasChildren) ||
-		errors.Is(err, bookmark.ErrInvalidParent) ||
-		errors.Is(err, bookmark.ErrNotSite) ||
 		errors.Is(err, bookmark.ErrInvalidID) ||
 		errors.Is(err, bookmark.ErrInvalidURL) ||
+		errors.Is(err, bookmark.ErrInvalidDomain) ||
 		errors.Is(err, bookmark.ErrInvalidSort) ||
 		errors.Is(err, tag.ErrInvalidName) {
 		return

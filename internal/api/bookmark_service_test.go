@@ -11,7 +11,6 @@ import (
 
 	"quickstash/internal/bookmark"
 	"quickstash/internal/db"
-	"quickstash/internal/tag"
 )
 
 func TestBookmarkService_NilSafety(t *testing.T) {
@@ -29,14 +28,13 @@ func TestBookmarkService_NilSafety(t *testing.T) {
 				err    error
 			}{
 				{"InspectURL", func() error { _, err := tc.svc.InspectURL(ctx, "https://go.dev"); return err }()},
-				{"CreateBookmark", func() error { _, err := tc.svc.CreateBookmark(ctx, bookmark.CreateBookmarkInput{}); return err }()},
+				{"Create", func() error { _, err := tc.svc.Create(ctx, bookmark.CreateInput{}); return err }()},
 				{"Get", func() error { _, err := tc.svc.Get(ctx, 1); return err }()},
-				{"Update", func() error { _, err := tc.svc.Update(ctx, bookmark.UpdateBookmarkInput{}); return err }()},
-				{"Delete", tc.svc.Delete(ctx, 1, bookmark.DeleteOptions{})},
-				{"ListSites", func() error { _, err := tc.svc.ListSites(ctx, bookmark.ListSitesInput{}); return err }()},
-				{"Search", func() error { _, err := tc.svc.Search(ctx, bookmark.SearchInput{}); return err }()},
+				{"Update", func() error { _, err := tc.svc.Update(ctx, bookmark.UpdateInput{}); return err }()},
+				{"Delete", tc.svc.Delete(ctx, 1)},
+				{"List", func() error { _, err := tc.svc.List(ctx, bookmark.ListInput{}); return err }()},
 				{"FetchPageMeta", func() error { _, err := tc.svc.FetchPageMeta(ctx, "https://go.dev"); return err }()},
-				{"RefreshSiteFavicon", tc.svc.RefreshSiteFavicon(ctx, 1)},
+				{"RefreshDomainIcon", tc.svc.RefreshDomainIcon(ctx, "go.dev")},
 			}
 			for _, call := range calls {
 				if !errors.Is(call.err, errBookmarkServiceUnavailable) {
@@ -55,27 +53,17 @@ func TestBookmarkService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 	}
 	defer database.Close()
 
-	tagSvc, err := tag.NewService(ctx, database)
-	if err != nil {
-		t.Fatalf("tag.NewService: %v", err)
-	}
-	bmSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{})
+	bmSvc, err := bookmark.NewService(database, bookmark.ServiceOptions{})
 	if err != nil {
 		t.Fatalf("bookmark.NewService: %v", err)
 	}
 	apiSvc := NewBookmarkService(bmSvc)
 
-	sites, err := apiSvc.ListSites(ctx, bookmark.ListSitesInput{})
+	items, err := apiSvc.List(ctx, bookmark.ListInput{})
 	if err != nil {
-		t.Fatalf("ListSites: %v", err)
+		t.Fatalf("List: %v", err)
 	}
-	assertJSON(t, "ListSites", sites, "[]")
-
-	searchRes, err := apiSvc.Search(ctx, bookmark.SearchInput{})
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	assertJSON(t, "Search", searchRes, `{"items":[],"total":0}`)
+	assertJSON(t, "List", items, "[]")
 
 	inspected, err := apiSvc.InspectURL(ctx, "https://empty.dev/page")
 	if err != nil {
@@ -85,20 +73,13 @@ func TestBookmarkService_EmptySlicesMarshalAsJSONArray(t *testing.T) {
 		t.Fatalf("InspectURL missing non-nil existingBookmarks array: %s", mustMarshal(t, inspected))
 	}
 
-	site, err := apiSvc.CreateBookmark(ctx, bookmark.CreateBookmarkInput{URL: "https://empty.dev", Title: "Empty"})
+	created, err := apiSvc.Create(ctx, bookmark.CreateInput{URL: "https://empty.dev/a", Title: "Empty"})
 	if err != nil {
-		t.Fatalf("CreateBookmark: %v", err)
+		t.Fatalf("Create: %v", err)
 	}
-	siteJSON := mustMarshal(t, site)
-	if !strings.Contains(siteJSON, `"ownTags":[]`) || !strings.Contains(siteJSON, `"inheritedTags":[]`) {
-		t.Fatalf("CreateBookmark tags did not marshal as empty arrays: %s", siteJSON)
+	if !strings.Contains(mustMarshal(t, created), `"tags":[]`) {
+		t.Fatalf("Create tags did not marshal as empty array: %s", mustMarshal(t, created))
 	}
-
-	scopedSearch, err := apiSvc.Search(ctx, bookmark.SearchInput{ParentID: site.ID})
-	if err != nil {
-		t.Fatalf("Search(parentId): %v", err)
-	}
-	assertJSON(t, "Search(parentId)", scopedSearch, `{"items":[],"total":0}`)
 }
 
 func TestBookmarkService_EndToEnd(t *testing.T) {
@@ -121,22 +102,18 @@ func TestBookmarkService_EndToEnd(t *testing.T) {
 	}
 	defer database.Close()
 
-	tagSvc, err := tag.NewService(ctx, database)
-	if err != nil {
-		t.Fatalf("tag.NewService: %v", err)
-	}
 	iconsDir := t.TempDir()
 	fetcher := bookmark.NewHTMLFetcher(bookmark.FetcherOptions{
 		IconsDir:         iconsDir,
 		HTTPClient:       srv.Client(),
 		IconFallbackURLs: []string{},
 	})
-	var faviconEvents []bookmark.FaviconUpdatedEvent
-	bmSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
+	var iconEvents []bookmark.DomainIconUpdatedEvent
+	bmSvc, err := bookmark.NewService(database, bookmark.ServiceOptions{
 		Fetcher:  fetcher,
 		IconsDir: iconsDir,
-		OnFaviconUpdated: func(ev bookmark.FaviconUpdatedEvent) {
-			faviconEvents = append(faviconEvents, ev)
+		OnDomainIconUpdated: func(ev bookmark.DomainIconUpdatedEvent) {
+			iconEvents = append(iconEvents, ev)
 		},
 	})
 	if err != nil {
@@ -149,61 +126,44 @@ func TestBookmarkService_EndToEnd(t *testing.T) {
 		t.Fatalf("FetchPageMeta = (%+v, %v)", meta, err)
 	}
 
-	site, err := apiSvc.CreateBookmark(ctx, bookmark.CreateBookmarkInput{
-		URL:   srv.URL,
-		Title: meta.Title,
-		Tags:  []string{"portal"},
-	})
-	if err != nil || !site.IsSite() || !strings.HasSuffix(site.FaviconKey, ".svg") {
-		t.Fatalf("CreateBookmark site = (%+v, %v)", site, err)
-	}
-
-	page, err := apiSvc.CreateBookmark(ctx, bookmark.CreateBookmarkInput{
+	b1, err := apiSvc.Create(ctx, bookmark.CreateInput{
 		URL:   srv.URL + "/guide",
-		Title: "Quick Guide",
-		Tags:  []string{"docs"},
+		Title: meta.Title,
+		Tags:  []string{"Portal", "Docs"},
 	})
-	if err != nil || page.ParentID != site.ID || page.FaviconKey != "" || page.Parent == nil || page.Parent.FaviconKey != site.FaviconKey {
-		t.Fatalf("CreateBookmark page = (%+v, %v)", page, err)
+	if err != nil || !strings.HasSuffix(b1.DomainIconKey, ".svg") || len(b1.Tags) != 2 {
+		t.Fatalf("Create b1 = (%+v, %v)", b1, err)
 	}
 
-	if err := apiSvc.RefreshSiteFavicon(ctx, page.ID); !errors.Is(err, bookmark.ErrNotSite) {
-		t.Fatalf("RefreshSiteFavicon(page) err = %v, want ErrNotSite", err)
+	if err := apiSvc.RefreshDomainIcon(ctx, b1.Domain); err != nil {
+		t.Fatalf("RefreshDomainIcon: %v", err)
 	}
-	if err := apiSvc.RefreshSiteFavicon(ctx, site.ID); err != nil {
-		t.Fatalf("RefreshSiteFavicon(site): %v", err)
-	}
-	if len(faviconEvents) != 2 || faviconEvents[1].SiteID != site.ID || !strings.HasSuffix(faviconEvents[1].FaviconKey, ".svg") {
-		t.Fatalf("faviconEvents = %+v, want 2 svg events", faviconEvents)
+	if len(iconEvents) != 2 || !strings.HasSuffix(iconEvents[1].IconKey, ".svg") {
+		t.Fatalf("iconEvents = %+v, want 2 svg events", iconEvents)
 	}
 
-	if _, err := apiSvc.Update(ctx, bookmark.UpdateBookmarkInput{
-		ID:          page.ID,
-		URL:         page.URL,
+	if _, err := apiSvc.Update(ctx, bookmark.UpdateInput{
+		ID:          b1.ID,
+		URL:         b1.URL,
 		Title:       "Updated Guide",
 		Description: "Ready",
+		Tags:        []string{"docs"},
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 
-	got, err := apiSvc.Get(ctx, page.ID)
-	if err != nil || got.Title != "Updated Guide" || len(got.InheritedTags) != 1 {
+	got, err := apiSvc.Get(ctx, b1.ID)
+	if err != nil || got.Title != "Updated Guide" || len(got.Tags) != 1 || got.Tags[0].Name != "docs" {
 		t.Fatalf("Get = (%+v, %v)", got, err)
 	}
 
-	searchRes, err := apiSvc.Search(ctx, bookmark.SearchInput{Query: "Updated"})
-	if err != nil || searchRes.Total != 1 || searchRes.Items[0].ID != page.ID {
-		t.Fatalf("Search = (%+v, %v)", searchRes, err)
+	listed, err := apiSvc.List(ctx, bookmark.ListInput{Query: "Updated"})
+	if err != nil || len(listed) != 1 || listed[0].ID != b1.ID {
+		t.Fatalf("List = (%+v, %v)", listed, err)
 	}
 
-	if err := apiSvc.Delete(ctx, site.ID, bookmark.DeleteOptions{}); !errors.Is(err, bookmark.ErrHasChildren) {
-		t.Fatalf("Delete site with child err = %v, want ErrHasChildren", err)
-	}
-	if err := apiSvc.Delete(ctx, page.ID, bookmark.DeleteOptions{}); err != nil {
-		t.Fatalf("Delete page: %v", err)
-	}
-	if err := apiSvc.Delete(ctx, site.ID, bookmark.DeleteOptions{}); err != nil {
-		t.Fatalf("Delete empty site: %v", err)
+	if err := apiSvc.Delete(ctx, b1.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
 	}
 }
 

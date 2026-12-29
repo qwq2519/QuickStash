@@ -25,8 +25,7 @@ type AttachmentOptions struct {
 }
 
 // AttachmentService exposes managed pure-file attachment CRUD, OS file opening/picking,
-// and orphan cleanup to the frontend via MyGo RPC bindings. It is a thin adapter with
-// no business logic.
+// and user-confirmed disk orphan cleanup to the frontend via MyGo RPC bindings.
 type AttachmentService struct {
 	svc          *attachment.Service
 	pickFiles    func() ([]string, error)
@@ -94,26 +93,26 @@ func (a *AttachmentService) PickAndAdd(ctx context.Context, bookmarkID int64) ([
 	return a.AddFiles(ctx, bookmarkID, paths)
 }
 
-// UpdateNote edits an attachment's user note.
-func (a *AttachmentService) UpdateNote(ctx context.Context, id int64, note string) (attachment.Attachment, error) {
+// UpdateDescription edits an attachment's description, skipping disk writes when unchanged.
+func (a *AttachmentService) UpdateDescription(ctx context.Context, id int64, description string) (attachment.Attachment, error) {
 	if a == nil || a.svc == nil {
 		return attachment.Attachment{}, errAttachmentServiceUnavailable
 	}
-	updated, err := a.svc.UpdateNote(ctx, id, note)
+	updated, err := a.svc.UpdateDescription(ctx, id, description)
 	if err != nil {
-		logUnexpectedAttachmentErr("update note", err, "id", id)
+		logUnexpectedAttachmentErr("update description", err, "id", id)
 		return attachment.Attachment{}, err
 	}
 	return updated, nil
 }
 
-// Delete removes an attachment record and optionally deletes its managed file on disk.
-func (a *AttachmentService) Delete(ctx context.Context, id int64, deleteFile bool) error {
+// Delete removes an attachment record and synchronously deletes its managed disk copy.
+func (a *AttachmentService) Delete(ctx context.Context, id int64) error {
 	if a == nil || a.svc == nil {
 		return errAttachmentServiceUnavailable
 	}
-	if err := a.svc.Delete(ctx, id, deleteFile); err != nil {
-		logUnexpectedAttachmentErr("delete attachment", err, "id", id, "delete_file", deleteFile)
+	if err := a.svc.Delete(ctx, id); err != nil {
+		logUnexpectedAttachmentErr("delete attachment", err, "id", id)
 		return err
 	}
 	return nil
@@ -156,27 +155,27 @@ func (a *AttachmentService) RevealInFolder(ctx context.Context, id int64) error 
 	return nil
 }
 
-// ScanOrphans audits orphaned attachment database records and unreferenced files under files/.
-func (a *AttachmentService) ScanOrphans(ctx context.Context) (attachment.OrphanReport, error) {
+// ScanOrphanFiles audits unreferenced managed files under QuickStashData/files/.
+func (a *AttachmentService) ScanOrphanFiles(ctx context.Context) (attachment.OrphanScanResult, error) {
 	if a == nil || a.svc == nil {
-		return attachment.OrphanReport{}, errAttachmentServiceUnavailable
+		return attachment.OrphanScanResult{}, errAttachmentServiceUnavailable
 	}
-	report, err := a.svc.ScanOrphans(ctx)
+	report, err := a.svc.ScanOrphanFiles(ctx)
 	if err != nil {
-		slog.Error("attachment scan orphans failed", "err", err)
-		return attachment.OrphanReport{}, err
+		slog.Error("attachment scan orphan files failed", "err", err)
+		return attachment.OrphanScanResult{}, err
 	}
 	return report, nil
 }
 
-// CleanOrphans deletes orphaned attachment records and unreferenced files under files/.
-func (a *AttachmentService) CleanOrphans(ctx context.Context) (attachment.CleanOrphansResult, error) {
+// CleanOrphanFiles removes the user-confirmed unreferenced files under QuickStashData/files/.
+func (a *AttachmentService) CleanOrphanFiles(ctx context.Context, relPaths []string) (attachment.CleanOrphansResult, error) {
 	if a == nil || a.svc == nil {
 		return attachment.CleanOrphansResult{}, errAttachmentServiceUnavailable
 	}
-	res, err := a.svc.CleanOrphans(ctx)
+	res, err := a.svc.CleanOrphanFiles(ctx, relPaths)
 	if err != nil {
-		slog.Error("attachment clean orphans failed", "err", err)
+		slog.Error("attachment clean orphan files failed", "err", err)
 		return attachment.CleanOrphansResult{}, err
 	}
 	return res, nil

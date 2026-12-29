@@ -9,92 +9,47 @@ export interface Attachment {
   bookmarkId: number;
   relPath: string;
   originalName: string;
-  mimeType: string;
   fileSize: number;
-  note: string;
+  description: string;
   sortOrder: number;
-  createdAt: number;
 }
 
 export interface Bookmark {
   id: number;
-  parentId: number;
-  domain: string;
   url: string;
+  domain: string;
   title: string;
   description: string;
-  faviconKey: string;
   createdAt: number;
-  updatedAt: number;
 }
 
-export interface BookmarkDetail {
+export interface BookmarkItem {
   id: number;
-  parentId: number;
-  domain: string;
   url: string;
+  domain: string;
   title: string;
   description: string;
-  faviconKey: string;
   createdAt: number;
-  updatedAt: number;
-  childCount: number;
-  ownTags: Tag[];
-  parent?: BookmarkRef;
-  inheritedTags: Tag[];
+  domainIconKey: string;
+  tags: Tag[];
   attachmentCount: number;
 }
 
-export interface BookmarkRef {
-  id: number;
-  domain: string;
-  url: string;
-  title: string;
-  faviconKey: string;
-}
-
-export interface BookmarkSummary {
-  id: number;
-  parentId: number;
-  domain: string;
-  url: string;
-  title: string;
-  description: string;
-  faviconKey: string;
-  createdAt: number;
-  updatedAt: number;
-  childCount: number;
-  ownTags: Tag[];
-}
-
 export interface CleanOrphansResult {
-  removedRecords: number;
   removedFiles: number;
   freedBytes: number;
 }
 
-export interface CreateBookmarkInput {
-  parentId: number;
+export interface CreateInput {
   url: string;
   title: string;
   description: string;
   tags: string[];
 }
 
-export interface DeleteOptions {
-  deleteAttachments: boolean;
-}
-
-export interface EntityTags {
-  own: Tag[];
-  inherited: Tag[];
-}
-
-export type EntityType = string;
-
-export interface FaviconUpdatedEvent {
-  siteId: number;
-  faviconKey: string;
+export interface DomainIconUpdatedEvent {
+  domain: string;
+  iconKey: string;
   error?: string;
 }
 
@@ -104,7 +59,10 @@ export interface Filter {
   exclude: number[];
 }
 
-export interface ListSitesInput {
+export interface ListInput {
+  query: string;
+  tagFilter: Filter;
+  domain: string;
   sortBy: SortOrder;
 }
 
@@ -114,9 +72,8 @@ export interface OrphanFile {
   modTime: number;
 }
 
-export interface OrphanReport {
-  orphanedRecords: number;
-  orphanedFiles: OrphanFile[];
+export interface OrphanScanResult {
+  files: OrphanFile[];
   totalBytes: number;
 }
 
@@ -129,18 +86,10 @@ export interface PageMeta {
   fetchError?: string;
 }
 
-export interface SearchInput {
-  query: string;
-  tagFilter: Filter;
-  parentId: number;
-  sortBy: SortOrder;
-  limit: number;
-  offset: number;
-}
-
-export interface SearchResult {
-  items: BookmarkDetail[];
-  total: number;
+export interface RefInfo {
+  id: number;
+  name: string;
+  refCount: number;
 }
 
 export type SortOrder = string;
@@ -148,15 +97,6 @@ export type SortOrder = string;
 export interface Tag {
   id: number;
   name: string;
-  createdAt: number;
-}
-
-export interface TagRefInfo {
-  id: number;
-  name: string;
-  createdAt: number;
-  bookmarkCount: number;
-  refCount: number;
 }
 
 export interface UIConfig {
@@ -167,20 +107,15 @@ export interface UIConfig {
 export interface URLInspectResult {
   normalizedUrl: string;
   domain: string;
-  siteUrl: string;
-  isRootUrl: boolean;
   hasDuplicate: boolean;
-  existingSite?: Bookmark;
   existingBookmarks: Bookmark[];
 }
 
-export interface UpdateBookmarkInput {
+export interface UpdateInput {
   id: number;
-  parentId: number;
   url: string;
   title: string;
   description: string;
-  updateTags: boolean;
   tags: string[];
 }
 
@@ -216,77 +151,63 @@ export const SystemService = {
 } as const;
 
 /**
- * TagService exposes tag dictionary management and entity tagging to the frontend
- * via MyGo RPC bindings. It is a thin adapter with no business logic.
- */
-export const TagService = {
-  /** Create validates and creates a new tag. */
-  create: bind<[string], Tag>("TagService.Create", (name: string) => [name]),
-  /** Delete removes a tag and all of its entity associations. */
-  delete: bind<[number], void>("TagService.Delete", (id: number) => [id]),
-  /** GetEntityTags returns an entity's own tags and inherited tags separately without deduplication. */
-  getEntityTags: bind<[EntityType, number], EntityTags>("TagService.GetEntityTags", (entityType: EntityType, entityID: number) => [entityType, entityID]),
-  /** List returns all tags sorted by name ascending along with direct reference counts. */
-  list: bind<[], TagRefInfo[]>("TagService.List", () => []),
-  /** Merge migrates all associations from sourceID into targetID and deletes sourceID. */
-  merge: bind<[number, number], Tag>("TagService.Merge", (sourceID: number, targetID: number) => [sourceID, targetID]),
-  /** PruneUnused deletes all tags with zero direct references and returns the count removed. */
-  pruneUnused: bind<[], number>("TagService.PruneUnused", () => []),
-  /** Rename updates an existing tag's name. Collisions are rejected with a merge hint. */
-  rename: bind<[number, string], Tag>("TagService.Rename", (id: number, newName: string) => [id, newName]),
-  /** SetEntityTags replaces an entity's direct tags using raw tag names, creating missing tags on demand. */
-  setEntityTags: bind<[EntityType, number, string[]], Tag[]>("TagService.SetEntityTags", (entityType: EntityType, entityID: number, names: string[]) => [entityType, entityID, names]),
-  /** Suggest returns up to limit tags matching query from the in-memory index. */
-  suggest: bind<[string, number], Tag[]>("TagService.Suggest", (query: string, limit: number) => [query, limit]),
-} as const;
-
-/**
- * BookmarkService exposes unified bookmark management, search, and metadata/favicon
+ * BookmarkService exposes flat bookmark management, full-result filtering, and metadata/domain-icon
  * fetching to the frontend via MyGo RPC bindings. It is a thin adapter with no business logic.
  */
 export const BookmarkService = {
-  /**
-   * CreateBookmark creates a site root or child page based on ParentID and URL structure.
-   * ParentID > 0 attaches directly under that site root; ParentID == 0 auto-detects site root
-   * vs child page (auto-creating the domain's site root when needed).
-   */
-  createBookmark: bind<[CreateBookmarkInput], BookmarkDetail>("BookmarkService.CreateBookmark", (in_: CreateBookmarkInput) => [in_]),
-  /** Delete removes a bookmark and its direct tags. Site roots with remaining child pages are rejected. */
-  delete: bind<[number, DeleteOptions], void>("BookmarkService.Delete", (id: number, opts: DeleteOptions) => [id, opts]),
+  /** Create inserts a flat bookmark, binds any tags, and caches the domain's favicon if absent. */
+  create: bind<[CreateInput], BookmarkItem>("BookmarkService.Create", (in_: CreateInput) => [in_]),
+  /** Delete removes a bookmark, its tag links, its managed attachment copies, and any orphaned domain icon. */
+  delete: bind<[number], void>("BookmarkService.Delete", (id: number) => [id]),
   /** FetchPageMeta performs best-effort HTML <head> title and description extraction without fetching icons. */
   fetchPageMeta: bind<[string], PageMeta>("BookmarkService.FetchPageMeta", (rawURL: string) => [rawURL]),
-  /** Get returns full details for any bookmark (site root or child page). */
-  get: bind<[number], BookmarkDetail>("BookmarkService.Get", (id: number) => [id]),
-  /**
-   * InspectURL validates and normalizes rawURL, reports whether it is a bare root URL,
-   * previews the owning site root, and checks for duplicates.
-   */
+  /** Get returns full details for a bookmark by ID. */
+  get: bind<[number], BookmarkItem>("BookmarkService.Get", (id: number) => [id]),
+  /** InspectURL validates and normalizes rawURL and checks for existing duplicates. */
   inspectURL: bind<[string], URLInspectResult>("BookmarkService.InspectURL", (rawURL: string) => [rawURL]),
-  /** ListSites returns all site roots ordered by SortBy with child counts and direct tags. */
-  listSites: bind<[ListSitesInput], BookmarkSummary[]>("BookmarkService.ListSites", (in_: ListSitesInput) => [in_]),
+  /** List returns all matching bookmarks (without pagination) hydrated with tags, icons, and attachment counts. */
+  list: bind<[ListInput], BookmarkItem[]>("BookmarkService.List", (in_: ListInput) => [in_]),
   /**
-   * RefreshSiteFavicon triggers a site-only favicon re-fetch and broadcasts the result
-   * via the bookmark:faviconUpdated event without modifying other bookmark fields.
+   * RefreshDomainIcon re-fetches the cached favicon for domain and broadcasts the result
+   * via the bookmark:domainIconUpdated event.
    */
-  refreshSiteFavicon: bind<[number], void>("BookmarkService.RefreshSiteFavicon", (siteID: number) => [siteID]),
-  /** Search runs combined full-text and multi-tag AND/OR/NOT filtering across sites and pages as peers. */
-  search: bind<[SearchInput], SearchResult>("BookmarkService.Search", (in_: SearchInput) => [in_]),
-  /** Update edits a bookmark's metadata, optional parent site attribution, and optional direct tags. */
-  update: bind<[UpdateBookmarkInput], BookmarkDetail>("BookmarkService.Update", (in_: UpdateBookmarkInput) => [in_]),
+  refreshDomainIcon: bind<[string], void>("BookmarkService.RefreshDomainIcon", (domain: string) => [domain]),
+  /** Update accepts the full bookmark payload and persists only changed fields or tag sets. */
+  update: bind<[UpdateInput], BookmarkItem>("BookmarkService.Update", (in_: UpdateInput) => [in_]),
+} as const;
+
+/**
+ * BookmarkTagService exposes bookmark-domain tag dictionary management to the frontend
+ * via MyGo RPC bindings. It is a thin adapter delegating to bookmark.Service.
+ */
+export const BookmarkTagService = {
+  /** Create validates, lowercases, and inserts a new bookmark tag. */
+  create: bind<[string], Tag>("BookmarkTagService.Create", (name: string) => [name]),
+  /** Delete removes a bookmark tag and all of its bookmark associations. */
+  delete: bind<[number], void>("BookmarkTagService.Delete", (id: number) => [id]),
+  /** List returns all bookmark tags sorted by name ascending with direct reference counts. */
+  list: bind<[], RefInfo[]>("BookmarkTagService.List", () => []),
+  /** Merge migrates all bookmark associations from sourceID into targetID and deletes sourceID. */
+  merge: bind<[number, number], Tag>("BookmarkTagService.Merge", (sourceID: number, targetID: number) => [sourceID, targetID]),
+  /** PruneUnused deletes all bookmark tags with zero references and returns the count removed. */
+  pruneUnused: bind<[], number>("BookmarkTagService.PruneUnused", () => []),
+  /** Rename lowercases newName and updates an existing bookmark tag. Collisions return ErrAlreadyExists. */
+  rename: bind<[number, string], Tag>("BookmarkTagService.Rename", (id: number, newName: string) => [id, newName]),
+  /** Suggest returns up to limit bookmark tags matching query. */
+  suggest: bind<[string, number], Tag[]>("BookmarkTagService.Suggest", (query: string, limit: number) => [query, limit]),
 } as const;
 
 /**
  * AttachmentService exposes managed pure-file attachment CRUD, OS file opening/picking,
- * and orphan cleanup to the frontend via MyGo RPC bindings. It is a thin adapter with
- * no business logic.
+ * and user-confirmed disk orphan cleanup to the frontend via MyGo RPC bindings.
  */
 export const AttachmentService = {
   /** AddFiles copies localPaths into QuickStashData/files/YYYY/MM/ and attaches them to bookmarkID. */
   addFiles: bind<[number, string[]], Attachment[]>("AttachmentService.AddFiles", (bookmarkID: number, localPaths: string[]) => [bookmarkID, localPaths]),
-  /** CleanOrphans deletes orphaned attachment records and unreferenced files under files/. */
-  cleanOrphans: bind<[], CleanOrphansResult>("AttachmentService.CleanOrphans", () => []),
-  /** Delete removes an attachment record and optionally deletes its managed file on disk. */
-  delete: bind<[number, boolean], void>("AttachmentService.Delete", (id: number, deleteFile: boolean) => [id, deleteFile]),
+  /** CleanOrphanFiles removes the user-confirmed unreferenced files under QuickStashData/files/. */
+  cleanOrphanFiles: bind<[string[]], CleanOrphansResult>("AttachmentService.CleanOrphanFiles", (relPaths: string[]) => [relPaths]),
+  /** Delete removes an attachment record and synchronously deletes its managed disk copy. */
+  delete: bind<[number], void>("AttachmentService.Delete", (id: number) => [id]),
   /** ListByBookmark returns all attachments mounted under bookmarkID ordered by sortOrder, id. */
   listByBookmark: bind<[number], Attachment[]>("AttachmentService.ListByBookmark", (bookmarkID: number) => [bookmarkID]),
   /** Open resolves attachment id within QuickStashData/files/ and opens it with the OS default app. */
@@ -298,10 +219,10 @@ export const AttachmentService = {
   pickAndAdd: bind<[number], Attachment[]>("AttachmentService.PickAndAdd", (bookmarkID: number) => [bookmarkID]),
   /** RevealInFolder resolves attachment id within QuickStashData/files/ and highlights it in the OS file manager. */
   revealInFolder: bind<[number], void>("AttachmentService.RevealInFolder", (id: number) => [id]),
-  /** ScanOrphans audits orphaned attachment database records and unreferenced files under files/. */
-  scanOrphans: bind<[], OrphanReport>("AttachmentService.ScanOrphans", () => []),
-  /** UpdateNote edits an attachment's user note. */
-  updateNote: bind<[number, string], Attachment>("AttachmentService.UpdateNote", (id: number, note: string) => [id, note]),
+  /** ScanOrphanFiles audits unreferenced managed files under QuickStashData/files/. */
+  scanOrphanFiles: bind<[], OrphanScanResult>("AttachmentService.ScanOrphanFiles", () => []),
+  /** UpdateDescription edits an attachment's description, skipping disk writes when unchanged. */
+  updateDescription: bind<[number, string], Attachment>("AttachmentService.UpdateDescription", (id: number, description: string) => [id, description]),
 } as const;
 
 // ---- Events ----
@@ -309,8 +230,8 @@ export const AttachmentService = {
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
   /**
-   * bookmarkFaviconUpdatedEvent pushes site favicon fetch outcomes to WebView pages.
+   * bookmarkDomainIconUpdatedEvent pushes domain favicon fetch outcomes to WebView pages.
    * Declared at package level so `mygo generate` includes it in src/mygo.ts.
    */
-  bookmarkFaviconUpdated: event<FaviconUpdatedEvent>("bookmark:faviconUpdated"),
+  bookmarkDomainIconUpdated: event<DomainIconUpdatedEvent>("bookmark:domainIconUpdated"),
 } as const;

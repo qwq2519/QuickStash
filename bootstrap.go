@@ -16,12 +16,11 @@ import (
 	"quickstash/internal/config"
 	"quickstash/internal/db"
 	"quickstash/internal/fileserver"
-	"quickstash/internal/tag"
 )
 
-// bookmarkFaviconUpdatedEvent pushes site favicon fetch outcomes to WebView pages.
+// bookmarkDomainIconUpdatedEvent pushes domain favicon fetch outcomes to WebView pages.
 // Declared at package level so `mygo generate` includes it in src/mygo.ts.
-var bookmarkFaviconUpdatedEvent = mygo.NewEvent[bookmark.FaviconUpdatedEvent]("bookmark:faviconUpdated")
+var bookmarkDomainIconUpdatedEvent = mygo.NewEvent[bookmark.DomainIconUpdatedEvent]("bookmark:domainIconUpdated")
 
 // Compile-time check ensuring attachment.Service fulfills bookmark.AttachmentHook
 // without introducing cross-domain package imports.
@@ -36,7 +35,6 @@ type runtimeApp struct {
 	cfg         config.Config
 	logger      *config.Logger
 	db          *db.DB
-	tags        *tag.Service
 	attachments *attachment.Service
 	bookmarks   *bookmark.Service
 	fileServer  *fileserver.Server
@@ -132,14 +130,6 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 		slog.Info("database ready", "path", paths.DBFile, "schema_version", schemaVer)
 	}
 
-	tagSvc, err := tag.NewService(app.ctx, database)
-	if err != nil {
-		slog.Error("failed to initialize tag service", "err", err)
-		return nil, fmt.Errorf("init tag service: %w", err)
-	}
-	app.tags = tagSvc
-	slog.Info("tag index ready", "tag_count", len(tagSvc.ListTags()))
-
 	attachmentSvc, err := attachment.NewService(database, attachment.Options{
 		DataDir:  paths.Root,
 		FilesDir: paths.FilesDir,
@@ -154,13 +144,13 @@ func bootstrapRuntime(dataDirOverride string) (*runtimeApp, error) {
 	fetcher := bookmark.NewHTMLFetcher(bookmark.FetcherOptions{
 		IconsDir: paths.IconsDir,
 	})
-	bookmarkSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
+	bookmarkSvc, err := bookmark.NewService(database, bookmark.ServiceOptions{
 		Attachments: attachmentSvc,
 		Fetcher:     fetcher,
 		IconsDir:    paths.IconsDir,
-		OnFaviconUpdated: func(ev bookmark.FaviconUpdatedEvent) {
-			if err := bookmarkFaviconUpdatedEvent.Broadcast(ev); err != nil {
-				slog.Warn("failed to broadcast bookmark favicon event", "site_id", ev.SiteID, "err", err)
+		OnDomainIconUpdated: func(ev bookmark.DomainIconUpdatedEvent) {
+			if err := bookmarkDomainIconUpdatedEvent.Broadcast(ev); err != nil {
+				slog.Warn("failed to broadcast bookmark domain icon event", "domain", ev.Domain, "err", err)
 			}
 		},
 	})
@@ -194,8 +184,8 @@ func (a *runtimeApp) registerBindings() {
 			OpenExternal: mygo.Shell.OpenExternal,
 			MediaBaseURL: a.fileServer.BaseURL(),
 		}),
-		api.NewTagService(a.tags),
 		api.NewBookmarkService(a.bookmarks),
+		api.NewBookmarkTagService(a.bookmarks),
 		api.NewAttachmentService(api.AttachmentOptions{
 			Service: a.attachments,
 			PickFiles: func() ([]string, error) {

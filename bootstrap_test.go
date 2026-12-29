@@ -36,9 +36,6 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if ver != 1 {
 		t.Fatalf("SchemaVersion = %d, want 1", ver)
 	}
-	if app.tags == nil {
-		t.Fatal("expected initialized tag service")
-	}
 	if app.attachments == nil {
 		t.Fatal("expected initialized attachment service")
 	}
@@ -48,8 +45,8 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	if app.fileServer == nil || app.fileServer.BaseURL() == "" {
 		t.Fatal("expected running local file server with non-empty base URL")
 	}
-	if got := app.tags.ListTags(); len(got) != 0 {
-		t.Fatalf("initial tag list len = %d, want 0", len(got))
+	if got, err := app.bookmarks.ListTags(context.Background()); err != nil || len(got) != 0 {
+		t.Fatalf("initial tag list = (%+v, %v), want empty", got, err)
 	}
 
 	// Verify the local file server serves files from QuickStashData/icons/.
@@ -97,9 +94,6 @@ func TestBootstrapRuntime_StartupAndGracefulShutdown(t *testing.T) {
 	}
 	if !strings.Contains(logText, `msg="database ready"`) {
 		t.Fatalf("log missing database ready entry: %s", logText)
-	}
-	if !strings.Contains(logText, `msg="tag index ready"`) {
-		t.Fatalf("log missing tag index ready entry: %s", logText)
 	}
 	if !strings.Contains(logText, `msg="attachment service ready"`) {
 		t.Fatalf("log missing attachment service ready entry: %s", logText)

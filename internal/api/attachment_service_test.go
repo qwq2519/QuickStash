@@ -10,7 +10,6 @@ import (
 	"quickstash/internal/attachment"
 	"quickstash/internal/bookmark"
 	"quickstash/internal/db"
-	"quickstash/internal/tag"
 )
 
 func TestAttachmentService_NilSafety(t *testing.T) {
@@ -30,12 +29,12 @@ func TestAttachmentService_NilSafety(t *testing.T) {
 				{"ListByBookmark", func() error { _, err := tc.svc.ListByBookmark(ctx, 1); return err }()},
 				{"AddFiles", func() error { _, err := tc.svc.AddFiles(ctx, 1, nil); return err }()},
 				{"PickAndAdd", func() error { _, err := tc.svc.PickAndAdd(ctx, 1); return err }()},
-				{"UpdateNote", func() error { _, err := tc.svc.UpdateNote(ctx, 1, "x"); return err }()},
-				{"Delete", tc.svc.Delete(ctx, 1, true)},
+				{"UpdateDescription", func() error { _, err := tc.svc.UpdateDescription(ctx, 1, "x"); return err }()},
+				{"Delete", tc.svc.Delete(ctx, 1)},
 				{"Open", tc.svc.Open(ctx, 1)},
 				{"RevealInFolder", tc.svc.RevealInFolder(ctx, 1)},
-				{"ScanOrphans", func() error { _, err := tc.svc.ScanOrphans(ctx); return err }()},
-				{"CleanOrphans", func() error { _, err := tc.svc.CleanOrphans(ctx); return err }()},
+				{"ScanOrphanFiles", func() error { _, err := tc.svc.ScanOrphanFiles(ctx); return err }()},
+				{"CleanOrphanFiles", func() error { _, err := tc.svc.CleanOrphanFiles(ctx, nil); return err }()},
 			}
 			for _, call := range calls {
 				if !errors.Is(call.err, errAttachmentServiceUnavailable) {
@@ -46,7 +45,7 @@ func TestAttachmentService_NilSafety(t *testing.T) {
 	}
 }
 
-func TestAttachmentService_EndToEndWithBookmarkHookAndEmptyJSONArrays(t *testing.T) {
+func TestAttachmentService_EndToEndWithBookmarkHookAndOrphanScan(t *testing.T) {
 	ctx := context.Background()
 	database, err := db.OpenInMemory()
 	if err != nil {
@@ -60,10 +59,6 @@ func TestAttachmentService_EndToEndWithBookmarkHookAndEmptyJSONArrays(t *testing
 		t.Fatalf("mkdir filesDir: %v", err)
 	}
 
-	tagSvc, err := tag.NewService(ctx, database)
-	if err != nil {
-		t.Fatalf("tag.NewService: %v", err)
-	}
 	attSvc, err := attachment.NewService(database, attachment.Options{
 		DataDir:  dataDir,
 		FilesDir: filesDir,
@@ -71,7 +66,7 @@ func TestAttachmentService_EndToEndWithBookmarkHookAndEmptyJSONArrays(t *testing
 	if err != nil {
 		t.Fatalf("attachment.NewService: %v", err)
 	}
-	bmSvc, err := bookmark.NewService(database, tagSvc, bookmark.ServiceOptions{
+	bmSvc, err := bookmark.NewService(database, bookmark.ServiceOptions{
 		Attachments: attSvc,
 	})
 	if err != nil {
@@ -96,37 +91,40 @@ func TestAttachmentService_EndToEndWithBookmarkHookAndEmptyJSONArrays(t *testing
 	})
 	bmAPI := NewBookmarkService(bmSvc)
 
-	site, err := bmAPI.CreateBookmark(ctx, bookmark.CreateBookmarkInput{
-		URL:   "https://docs.example.com",
+	bm, err := bmAPI.Create(ctx, bookmark.CreateInput{
+		URL:   "https://docs.example.com/manual",
 		Title: "Docs",
 	})
 	if err != nil {
-		t.Fatalf("CreateBookmark: %v", err)
+		t.Fatalf("Create bookmark: %v", err)
 	}
 
 	// Empty list and canceled picker marshal as non-nil JSON arrays.
-	initial, err := attAPI.ListByBookmark(ctx, site.ID)
+	initial, err := attAPI.ListByBookmark(ctx, bm.ID)
 	if err != nil || mustMarshal(t, initial) != "[]" {
 		t.Fatalf("initial ListByBookmark = (%+v, %v)", initial, err)
 	}
-	canceled, err := attAPI.PickAndAdd(ctx, site.ID)
+	canceled, err := attAPI.PickAndAdd(ctx, bm.ID)
 	if err != nil || mustMarshal(t, canceled) != "[]" {
 		t.Fatalf("canceled PickAndAdd = (%+v, %v)", canceled, err)
 	}
 
-	// PickAndAdd mounts the selected file and immediately increments BookmarkDetail.attachmentCount.
 	pickedNext = []string{srcFile}
-	added, err := attAPI.PickAndAdd(ctx, site.ID)
+	added, err := attAPI.PickAndAdd(ctx, bm.ID)
 	if err != nil || len(added) != 1 {
 		t.Fatalf("PickAndAdd = (%+v, %v)", added, err)
 	}
 
-	detail, err := bmAPI.Get(ctx, site.ID)
-	if err != nil || detail.AttachmentCount != 1 {
-		t.Fatalf("BookmarkDetail.AttachmentCount = (%d, %v), want 1", detail.AttachmentCount, err)
+	updated, err := attAPI.UpdateDescription(ctx, added[0].ID, "PDF spec")
+	if err != nil || updated.Description != "PDF spec" {
+		t.Fatalf("UpdateDescription = (%+v, %v)", updated, err)
 	}
 
-	// Open and RevealInFolder resolve managed path safely and invoke shell hooks.
+	detail, err := bmAPI.Get(ctx, bm.ID)
+	if err != nil || detail.AttachmentCount != 1 {
+		t.Fatalf("BookmarkItem.AttachmentCount = (%d, %v), want 1", detail.AttachmentCount, err)
+	}
+
 	if err := attAPI.Open(ctx, added[0].ID); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -137,21 +135,33 @@ func TestAttachmentService_EndToEndWithBookmarkHookAndEmptyJSONArrays(t *testing
 		t.Fatalf("shell hooks mismatch: opened=%v revealed=%v", opened, revealed)
 	}
 
-	// Deleting bookmark with deleteAttachments=false leaves the physical file for orphan scan/clean.
-	if err := bmAPI.Delete(ctx, site.ID, bookmark.DeleteOptions{DeleteAttachments: false}); err != nil {
+	// Deleting bookmark synchronously removes both attachment DB rows and managed disk copy.
+	if err := bmAPI.Delete(ctx, bm.ID); err != nil {
 		t.Fatalf("Delete bookmark: %v", err)
 	}
+	if _, err := os.Stat(opened[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected managed attachment deleted with bookmark, stat err=%v", err)
+	}
 
-	report, err := attAPI.ScanOrphans(ctx)
-	if err != nil || len(report.OrphanedFiles) != 1 {
-		t.Fatalf("ScanOrphans = (%+v, %v), want 1 orphan file", report, err)
+	// Seed a stray disk file and verify ScanOrphanFiles + confirmed CleanOrphanFiles.
+	strayPath := filepath.Join(filesDir, "2026", "12", "stray.bin")
+	if err := os.MkdirAll(filepath.Dir(strayPath), 0o755); err != nil {
+		t.Fatalf("mkdir stray dir: %v", err)
 	}
-	cleaned, err := attAPI.CleanOrphans(ctx)
+	if err := os.WriteFile(strayPath, []byte("orphan"), 0o644); err != nil {
+		t.Fatalf("write stray file: %v", err)
+	}
+
+	report, err := attAPI.ScanOrphanFiles(ctx)
+	if err != nil || len(report.Files) != 1 {
+		t.Fatalf("ScanOrphanFiles = (%+v, %v), want 1 orphan file", report, err)
+	}
+	cleaned, err := attAPI.CleanOrphanFiles(ctx, []string{report.Files[0].RelPath})
 	if err != nil || cleaned.RemovedFiles != 1 {
-		t.Fatalf("CleanOrphans = (%+v, %v), want 1 removed file", cleaned, err)
+		t.Fatalf("CleanOrphanFiles = (%+v, %v), want 1 removed file", cleaned, err)
 	}
-	afterReport, err := attAPI.ScanOrphans(ctx)
-	if err != nil || mustMarshal(t, afterReport.OrphanedFiles) != "[]" {
-		t.Fatalf("ScanOrphans after clean = (%+v, %v)", afterReport, err)
+	afterReport, err := attAPI.ScanOrphanFiles(ctx)
+	if err != nil || mustMarshal(t, afterReport.Files) != "[]" {
+		t.Fatalf("ScanOrphanFiles after clean = (%+v, %v)", afterReport, err)
 	}
 }
